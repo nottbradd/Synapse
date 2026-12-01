@@ -163,10 +163,17 @@ export async function startDesktop(
 export async function launchDesktop(executable, profile, vault, options) {
   const app = await startDesktop(executable, profile, options);
   try {
-    await expect(app.page.locator(".vault-heading strong")).toHaveText(
+    const sidebar = app.page.getByRole("complementary", {
+      name: "Vault navigation",
+    });
+    const toggle = (name) => sidebar.getByRole("button", { name, exact: true });
+    await expect(sidebar).toBeVisible({ timeout: 120000 });
+    const wasCollapsed = await toggle("Expand sidebar").isVisible();
+    if (wasCollapsed) await toggle("Expand sidebar").click();
+    await expect(sidebar.locator(".vault-heading strong")).toHaveText(
       path.basename(vault),
-      { timeout: 120000 },
     );
+    if (wasCollapsed) await toggle("Collapse sidebar").click();
     return app;
   } catch (error) {
     await quit(app);
