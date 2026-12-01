@@ -98,7 +98,8 @@ export default function Review({
       setBusy(false);
     }
   }
-  useEffect(() => {
+  // Keys must see the same card and write state as the controls on screen.
+  useLayoutEffect(() => {
     const handle = (e: KeyboardEvent) => {
       if (
         e.defaultPrevented ||

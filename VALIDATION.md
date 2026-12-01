@@ -8,6 +8,8 @@ The 4,096-note fixture exercised fresh folder adoption and initialized restores.
 
 A delayed graph frame reproduced a missing caret after creating a note from a closed drawer. The drawer now becomes focusable as soon as a document opens. The installed-app test types into the new note immediately, saves, and checks the text on disk.
 
+The Review regression sends Escape as soon as the updated rating count appears. It checks that the dialog closes and keyboard focus returns to the Review button.
+
 The Switchback SVG contains dedicated 16 px and 24 px drawings. The approved preview and standalone artwork matched pixel for pixel at 16, 24 and 160 px. Windows rendered the packaged 16, 24 and 32 px frames on light and dark surfaces with a warm-white rim. The Start menu shortcut and a direct launch both displayed the new mark in the Windows 11 taskbar.
 
 The release workflow installs the Windows package in a disposable account, checks the installed version and shortcuts, exercises the app, and upgrades a copy of the public 1.0.0 installation. For the published installer checksum and the outcome of those checks, see the [1.1.2 release](https://github.com/nottbradd/Synapse/releases/tag/v1.1.2).

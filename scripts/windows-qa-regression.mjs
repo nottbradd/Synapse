@@ -131,9 +131,36 @@ try {
         );
       await expect(p.locator(".answer")).toBeVisible();
       await expect(p.locator(".ratings button").first()).toBeEnabled();
+      if (i === 0) {
+        // Press Escape on the first DOM update that reports the saved rating.
+        await p.locator(".review-meta").evaluate((meta) => {
+          const observer = new MutationObserver(() => {
+            if (!meta.textContent.includes("1 reviewed")) return;
+            observer.disconnect();
+            document.activeElement.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Escape",
+                code: "Escape",
+                bubbles: true,
+                cancelable: true,
+              }),
+            );
+          });
+          observer.observe(meta, {
+            subtree: true,
+            childList: true,
+            characterData: true,
+          });
+        });
+      }
       await p.keyboard.press(key);
-      await expect(p.locator(".review-meta")).toContainText("1 reviewed");
-      await p.keyboard.press("Escape");
+      if (i > 0) {
+        await expect(p.locator(".review-meta")).toContainText("1 reviewed");
+        await p.keyboard.press("Escape");
+      }
+      await expect(
+        p.getByRole("dialog", { name: "Flashcard revision" }),
+      ).toBeHidden();
       await expect(review).toBeFocused();
     }
     await record(
