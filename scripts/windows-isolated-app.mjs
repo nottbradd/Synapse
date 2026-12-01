@@ -1,12 +1,37 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import net from "node:net";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
+
+// Elevated WebView2 hosts ignore debugging flags supplied by the environment.
+// Register only this test executable on the short-lived hosted runner.
+function configureHostedWebView(executable, browserArguments) {
+  if (
+    process.env.GITHUB_ACTIONS !== "true" ||
+    process.env.RUNNER_ENVIRONMENT !== "github-hosted"
+  )
+    return;
+  assert.equal(path.basename(executable).toLowerCase(), "synapse.exe");
+  const key =
+    "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments";
+  const value = ["/v", "synapse.exe", "/reg:64"];
+  assert.equal(
+    spawnSync("reg.exe", ["query", key, ...value], { stdio: "ignore" }).status,
+    1,
+    "Existing Synapse WebView2 policy",
+  );
+  execFileSync(
+    "reg.exe",
+    ["add", key, ...value, "/t", "REG_SZ", "/d", browserArguments, "/f"],
+    { stdio: "pipe" },
+  );
+  return () =>
+    execFileSync("reg.exe", ["delete", key, ...value, "/f"], { stdio: "pipe" });
+}
 
 export async function startDesktop(
   executable,
@@ -22,6 +47,16 @@ export async function startDesktop(
   await once(portProbe, "listening");
   const address = "http://127.0.0.1:" + portProbe.address().port;
   await new Promise((resolve) => portProbe.close(resolve));
+  const browserArguments =
+    "--remote-debugging-address=127.0.0.1 --remote-debugging-port=" +
+    new URL(address).port +
+    (deviceScaleFactor
+      ? ` --force-device-scale-factor=${deviceScaleFactor}`
+      : "");
+  const clearHostedSetting = configureHostedWebView(
+    executable,
+    browserArguments,
+  );
   const launchedAt = performance.timeOrigin + performance.now();
   const app = spawn(path.resolve(executable), args, {
     stdio: ["ignore", "ignore", "pipe"],
@@ -37,12 +72,7 @@ export async function startDesktop(
           }),
       APPDATA: roaming,
       WEBVIEW2_USER_DATA_FOLDER: path.join(local, "WebView2"),
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
-        "--remote-debugging-address=127.0.0.1 --remote-debugging-port=" +
-        new URL(address).port +
-        (deviceScaleFactor
-          ? ` --force-device-scale-factor=${deviceScaleFactor}`
-          : ""),
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: browserArguments,
     },
   });
   let launchMessage = "";
@@ -125,28 +155,13 @@ export async function startDesktop(
         "user data entries:",
         dataFiles.join(", "),
       );
-      try {
-        execFileSync(
-          "pwsh",
-          [
-            "-NoProfile",
-            "-File",
-            fileURLToPath(
-              new URL("./windows-runner-desktop.ps1", import.meta.url),
-            ),
-            "-ObserveProcess",
-            String(app.pid),
-          ],
-          { stdio: "inherit", timeout: 20000 },
-        );
-      } catch {
-        /* Preserve the original launch failure. */
-      }
     }
     if (app.exitCode === null) app.kill();
     await browser?.close();
     if (launchMessage.trim()) console.error(launchMessage.trim());
     throw e;
+  } finally {
+    clearHostedSetting?.();
   }
 }
 export async function launchDesktop(executable, profile, vault, options) {
