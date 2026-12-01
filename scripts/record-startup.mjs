@@ -145,10 +145,21 @@ assert.ok(
   result.marks.at(-1).name.endsWith("complete"),
   JSON.stringify(result.marks),
 );
-assert.ok(
-  result.measures.at(-1).duration >= (name === "welcome" ? 500 : 4400) &&
-    result.measures.at(-1).duration <= 4900,
-);
+const opening = result.marks.find(
+  (m) => m.name === "synapse.startup:start",
+).detail;
+assert.equal(opening.duration, opening.mode === "graph" ? 840 : 160);
+if (opening.mode === "fade")
+  assert.equal(
+    result.marks.find((m) => m.name === "synapse.startup:fade-finished")?.detail
+      .elapsed,
+    160,
+  );
+else
+  assert.ok(
+    result.measures.at(-1).duration >= opening.duration &&
+      result.measures.at(-1).duration < opening.duration + 125,
+  );
 assert.equal(result.overlay, 0);
 assert.equal(result.hidden, 0);
 assert.equal(result.audioContexts, 0);

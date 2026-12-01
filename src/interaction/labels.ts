@@ -60,7 +60,11 @@ const clearance = (r: Rect, v: Rect) =>
     v.x + v.width - r.x - r.width,
     v.y + v.height - r.y - r.height,
   );
-function truncate(text: string, max: number, measure: (s: string) => number) {
+export function truncate(
+  text: string,
+  max: number,
+  measure: (s: string) => number,
+) {
   const chars = Array.from(text);
   if (measure(text) <= max) return text;
   let low = 0,

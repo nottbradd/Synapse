@@ -46,14 +46,20 @@ for (const name of ["cold-final", "tray-final", "return-final"]) {
   assert.equal(r.concealed + r.overlays + r.audio, 0);
   if (effect === "startup") {
     const info = r.marks.find((m) => m.name === "synapse.startup:start").detail;
-    assert.equal(info.agents, 14);
-    assert.equal(info.orbitEnd, 900);
-    assert.equal(info.constructionEnd, 4060);
-    assert.ok(
-      info.graphLabels > 0 &&
-        measure.duration >= 4400 &&
-        measure.duration <= 4900,
-    );
+    assert.ok(["graph", "fade"].includes(info.mode));
+    assert.equal(info.duration, info.mode === "graph" ? 840 : 160);
+    if (info.mode === "fade")
+      assert.equal(
+        r.marks.find((m) => m.name === "synapse.startup:fade-finished")?.detail
+          .elapsed,
+        160,
+      );
+    else
+      assert.ok(
+        measure.duration >= info.duration &&
+          measure.duration < info.duration + 125,
+      );
+    assert.deepEqual(r.audioStarts, []);
   } else {
     assert.ok(measure.duration >= 260 && measure.duration <= 400);
     assert.deepEqual(

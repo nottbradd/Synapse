@@ -87,7 +87,7 @@ await page
   .locator(".note-row")
   .filter({ hasText: "Conservation of momentum" })
   .click();
-await page.getByRole("button", { name: "Create", exact: true }).click();
+await page.getByRole("button", { name: "Create study materials", exact: true }).click();
 await page.getByRole("tab", { name: "Reminder", exact: true }).click();
 await page
   .getByRole("button", { name: "Start a manual reminder", exact: true })

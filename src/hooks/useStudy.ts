@@ -26,10 +26,13 @@ export function useStudy(root?: string) {
     const unlisten = listen<string>("study-changed", (e) => {
       if (e.payload === root) void refresh();
     });
-    const unerror = listen<string>("study-error", (e) => {
-      if (active && root)
-        setResult((previous) => ({ ...previous, root, error: e.payload }));
-    });
+    const unerror = listen<[string, string]>(
+      "study-error",
+      ({ payload: [source, issue] }) => {
+        if (active && root === source)
+          setResult((previous) => ({ ...previous, root, error: issue }));
+      },
+    );
     return () => {
       active = false;
       void unlisten.then((f) => f());

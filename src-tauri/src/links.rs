@@ -6,7 +6,7 @@ use std::{
     sync::LazyLock,
 };
 pub static WIKI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([^\[\]\n]+)\]\]").unwrap());
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct WikiLink {
     pub source: String,
     pub raw: String,
@@ -14,7 +14,7 @@ pub struct WikiLink {
     pub candidates: Vec<String>,
     pub external: bool,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Ord, PartialOrd)]
 pub struct Edge {
     pub source: String,
     pub target: String,
@@ -33,12 +33,12 @@ pub fn target(raw: &str) -> String {
         .to_owned()
 }
 // Build the same path, basename and title lookups once per vault scan.
-struct LinkIndex<'a> {
+pub(crate) struct LinkIndex<'a> {
     paths: HashMap<String, Vec<&'a str>>,
     aliases: HashMap<String, BTreeSet<&'a str>>,
 }
 impl<'a> LinkIndex<'a> {
-    fn new(notes: &'a [Note]) -> Self {
+    pub(crate) fn new(notes: &'a [Note]) -> Self {
         let mut index = Self {
             paths: HashMap::new(),
             aliases: HashMap::new(),
@@ -62,7 +62,7 @@ impl<'a> LinkIndex<'a> {
         }
         index
     }
-    fn resolve(&self, raw: &str, source: &str) -> Vec<String> {
+    pub(crate) fn resolve(&self, raw: &str, source: &str) -> Vec<String> {
         let key = target(raw);
         if key.is_empty() {
             return vec![source.to_owned()];
@@ -101,45 +101,11 @@ pub fn build_scoped(
     let index = LinkIndex::new(notes);
     for note in notes.iter() {
         let content = contents.get(&note.id).map(String::as_str).unwrap_or("");
-        let content = notes::body(content).map(|(_, b)| b).unwrap_or("");
-        for cap in WIKI.captures_iter(&notes::prose(content, false)) {
-            let raw = cap[1].to_string();
-            let external = org
-                .and_then(|o| o.subject(&note.subject_id).ok())
-                .is_some_and(|s| {
-                    let relative = s
-                        .root
-                        .as_ref()
-                        .and_then(|r| note.id.strip_prefix(&format!("{r}/")))
-                        .unwrap_or(&note.id);
-                    s.external_links
-                        .get(relative)
-                        .is_some_and(|ls| ls.contains(&raw))
-                });
-            let candidates = if external {
-                Vec::new()
-            } else {
-                index.resolve(&raw, &note.id)
-            };
-            let target = if candidates.len() == 1 {
-                Some(candidates[0].clone())
-            } else {
-                None
-            };
-            if let Some(ref to) = target {
-                if to != &note.id {
-                    let mut pair = [note.id.clone(), to.clone()];
-                    pair.sort();
-                    edges.insert((pair[0].clone(), pair[1].clone()));
-                }
+        for link in for_note(note, content, org, &index) {
+            if let Some(edge) = link.edge() {
+                edges.insert((edge.source, edge.target));
             }
-            links.push(WikiLink {
-                source: note.id.clone(),
-                raw,
-                target,
-                candidates,
-                external,
-            });
+            links.push(link);
         }
     }
     let mut degrees = HashMap::new();
@@ -157,4 +123,55 @@ pub fn build_scoped(
             .map(|(source, target)| Edge { source, target })
             .collect(),
     )
+}
+impl WikiLink {
+    pub(crate) fn edge(&self) -> Option<Edge> {
+        let other = self.target.as_ref().filter(|to| *to != &self.source)?;
+        let (a, b) = if self.source < *other {
+            (&self.source, other)
+        } else {
+            (other, &self.source)
+        };
+        Some(Edge {
+            source: a.clone(),
+            target: b.clone(),
+        })
+    }
+    pub(crate) fn resolve(&mut self, index: &LinkIndex<'_>) {
+        self.candidates = if self.external {
+            Vec::new()
+        } else {
+            index.resolve(&self.raw, &self.source)
+        };
+        self.target = (self.candidates.len() == 1).then(|| self.candidates[0].clone());
+    }
+}
+pub(crate) fn for_note(
+    note: &Note,
+    content: &str,
+    org: Option<&crate::organization::Organization>,
+    index: &LinkIndex<'_>,
+) -> Vec<WikiLink> {
+    let body = notes::body(content).map(|(_, b)| b).unwrap_or("");
+    let subject = org.and_then(|o| o.subject(&note.subject_id).ok());
+    let relative = subject
+        .and_then(|s| s.root.as_ref())
+        .and_then(|r| note.id.strip_prefix(&format!("{r}/")))
+        .unwrap_or(&note.id);
+    let outside = subject.and_then(|s| s.external_links.get(relative));
+    WIKI.captures_iter(&notes::prose(body, false))
+        .map(|cap| {
+            let raw = cap[1].to_string();
+            let external = outside.is_some_and(|list| list.contains(&raw));
+            let mut link = WikiLink {
+                source: note.id.clone(),
+                raw,
+                external,
+                candidates: Vec::new(),
+                target: None,
+            };
+            link.resolve(index);
+            link
+        })
+        .collect()
 }

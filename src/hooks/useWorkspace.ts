@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "../startup/dialogs";
@@ -9,9 +9,12 @@ import {
   type Document,
   type Snapshot,
   type Location,
+  type Organization,
   type OrganizationAction,
   type Rating,
 } from "../types";
+import { applyNotePatch, type NotePatch } from "../notePatch";
+import { displayText } from "../components/editorText";
 import { resolveWiki } from "../wiki";
 import { feedback } from "../interaction/events";
 import {
@@ -21,6 +24,26 @@ import {
   type GraphAction,
 } from "../interaction/exploration";
 type Pending = { title: string; detail: string; action: () => void };
+type PendingLocation = {
+  root: string;
+  location: Location;
+  previous: Location[];
+};
+const sameLocation = (a: Location, b: Location) =>
+  a.neuron_id === b.neuron_id && a.subject_id === b.subject_id;
+// Resolve by stable subject ID when another editor has reassigned it to a network.
+function availableLocation(
+  org: Organization,
+  choice: Location,
+): Location | undefined {
+  if (choice.subject_id) {
+    const subject = org.subjects.find((s) => s.id === choice.subject_id);
+    return subject && { subject_id: subject.id, neuron_id: subject.neuron_id };
+  }
+  return !choice.neuron_id || org.neurons.some((n) => n.id === choice.neuron_id)
+    ? choice
+    : undefined;
+}
 export function useWorkspace() {
   const [initialReady, setInitialReady] = useState(false);
   const [exploration] = useState(() => new Exploration());
@@ -28,6 +51,10 @@ export function useWorkspace() {
   const [vault, setVault] = useState<Snapshot | null>(null),
     [doc, setDoc] = useState<Document | null>(null),
     [text, setText] = useState("");
+  const [opening, setOpening] = useState<{
+    path: string;
+    issue?: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [status, setStatus] = useState("All changes saved"),
@@ -45,7 +72,14 @@ export function useWorkspace() {
     ids: string[];
     external?: boolean;
   } | null>(null);
-  const dirty = !!doc && text !== doc.content;
+  const dirty = useMemo(
+    () =>
+      !!doc &&
+      text !== doc.content &&
+      displayText(text) !== displayText(doc.content),
+    [doc, text],
+  );
+  const focusCreated = useRef<string | null>(null);
   const synced = useRef<Snapshot | null>(null);
   if (vault && synced.current !== vault) {
     exploration.sync(vault);
@@ -55,6 +89,9 @@ export function useWorkspace() {
   current.current = { vault, doc, text, dirty, busy };
   const loadSerial = useRef(0);
   const loadingNote = useRef(false);
+  const desired = useRef<PendingLocation | null>(null);
+  const persisting = useRef<Promise<void> | null>(null);
+  const saving = useRef(false);
   const [now, setNow] = useState(() => Date.now() / 1000);
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now() / 1000), 1000);
@@ -68,11 +105,23 @@ export function useWorkspace() {
     async (next: Snapshot) => {
       const old = current.current;
       if (old.vault && old.vault.root !== next.root) return;
-      setVault((previous) =>
-        previous && JSON.stringify(previous) === JSON.stringify(next)
-          ? previous
-          : next,
-      );
+      if (
+        old.vault?.root === next.root &&
+        (old.vault.index_version ?? 0) > (next.index_version ?? 0)
+      )
+        return;
+      const choice = desired.current;
+      if (choice?.root === next.root) {
+        const location = [choice.location, ...choice.previous]
+          .map((l) => availableLocation(next.organization, l))
+          .find((l) => l !== undefined);
+        if (location) {
+          if (!sameLocation(location, choice.location))
+            desired.current = { ...choice, location };
+          next = { ...next, organization: { ...next.organization, location } };
+        } else desired.current = null;
+      }
+      setVault(next);
       if (!old.doc) return;
       const info = next.notes.find((n) => n.id === old.doc!.id);
       if (info?.revision === old.doc.revision) return;
@@ -85,6 +134,7 @@ export function useWorkspace() {
           : null;
         if (
           current.current.doc?.id !== old.doc.id ||
+          current.current.doc.revision !== old.doc.revision ||
           current.current.vault?.root !== next.root
         )
           return;
@@ -116,8 +166,10 @@ export function useWorkspace() {
     }
     let cancelled = false;
     setBusy(true);
+    performance.mark("synapse.workspace:restore-start");
     void invoke<Snapshot | null>("restore_vault")
       .then((s) => {
+        performance.mark("synapse.workspace:restore-read");
         if (!cancelled) setVault(s);
       })
       .catch((e: unknown) => fail(e))
@@ -130,8 +182,12 @@ export function useWorkspace() {
     const unlisten = listen<Snapshot>("vault-changed", (e) => {
       void applySnapshot(e.payload);
     });
-    const unerror = listen<string>("watcher-error", (e) =>
-      setError(`File watcher: ${e.payload}. Use Refresh to rescan.`),
+    const unerror = listen<[string, string]>(
+      "watcher-error",
+      ({ payload: [source, issue] }) => {
+        if (current.current.vault?.root === source)
+          setError(`File watcher: ${issue}. Use Refresh to rescan.`);
+      },
     );
     return () => {
       cancelled = true;
@@ -159,12 +215,16 @@ export function useWorkspace() {
     const cleanup = getCurrentWindow().onCloseRequested((e) => {
       e.preventDefault();
       guard("Close Synapse?", () => {
-        void invoke("close_synapse_window", { quit: false }).catch(fail);
+        void Promise.resolve(persisting.current)
+          .then(() => invoke("close_synapse_window", { quit: false }))
+          .catch(fail);
       });
     });
     const quit = listen("synapse-quit-requested", () =>
       guard("Quit Synapse?", () => {
-        void invoke("close_synapse_window", { quit: true }).catch(fail);
+        void Promise.resolve(persisting.current)
+          .then(() => invoke("close_synapse_window", { quit: true }))
+          .catch(fail);
       }),
     );
     return () => {
@@ -172,6 +232,33 @@ export function useWorkspace() {
       void quit.then((f) => f());
     };
   }, [guard, fail]);
+  async function openFolder(path: string) {
+    setOpening({ path });
+    setBusy(true);
+    setError("");
+    setStatus("All changes saved");
+    try {
+      await persisting.current;
+      const next = await invoke<Snapshot>("open_vault", { path });
+      feedback.cancel();
+      ++loadSerial.current;
+      desired.current = null;
+      loadingNote.current = false;
+      focusCreated.current = null;
+      setVault(next);
+      setDoc(null);
+      setText("");
+      setConflict(null);
+      setQuery("");
+      setReview(false);
+      setError("");
+      setOpening(null);
+    } catch (e) {
+      setOpening({ path, issue: message(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
   async function chooseVault() {
     guard("Switch vault?", () => {
       void (async () => {
@@ -181,19 +268,9 @@ export function useWorkspace() {
           const path = await open({
             directory: true,
             multiple: false,
-            title: "Open a Markdown vault",
+            title: "Open notes folder",
           });
-          if (typeof path === "string") {
-            const s = await invoke<Snapshot>("open_vault", { path });
-            feedback.cancel();
-            loadSerial.current++;
-            setVault(s);
-            setDoc(null);
-            setText("");
-            setConflict(null);
-            setQuery("");
-            setReview(false);
-          }
+          if (typeof path === "string") await openFolder(path);
         } catch (e) {
           fail(e, true);
         } finally {
@@ -341,47 +418,72 @@ export function useWorkspace() {
   }
   async function save(): Promise<boolean> {
     const state = current.current;
-    if (!state.doc || !state.vault || state.busy) return false;
+    if (!state.doc || !state.vault || state.busy || saving.current)
+      return false;
+    if (!state.dirty) return true;
+    const original = state.doc,
+      root = state.vault.root;
+    saving.current = true;
     setBusy(true);
     setError("");
     setStatus("Saving…");
+    let committed = false;
+    const acknowledge = (revision: string) => {
+      if (committed) return;
+      committed = true;
+      if (
+        current.current.doc?.id !== original.id ||
+        current.current.vault?.root !== root
+      )
+        return;
+      setDoc({ ...original, content: state.text, revision });
+      setConflict(null);
+      setStatus("All changes saved");
+    };
+    const receipt = new Channel<string>();
+    receipt.onmessage = acknowledge;
     try {
-      const next = await invoke<Snapshot>("save_note", {
-        vaultRoot: state.vault.root,
-        id: state.doc.id,
+      const patch = await invoke<NotePatch>("write_note", {
+        vaultRoot: root,
+        id: original.id,
         content: state.text,
-        revision: state.doc.revision || null,
+        revision: original.revision || null,
+        receipt,
       });
-      setVault(next);
-      const revision = next.notes.find((n) => n.id === state.doc!.id)?.revision;
-      const oldEdges = new Set(
-        state.vault.edges.map((e) =>
-          [e.source, e.target].sort().join("\u0000"),
-        ),
-      );
-      const targets = next.edges
-        .filter(
-          (e) =>
-            (e.source === state.doc!.id || e.target === state.doc!.id) &&
-            !oldEdges.has([e.source, e.target].sort().join("\u0000")),
-        )
-        .map((e) => (e.source === state.doc!.id ? e.target : e.source));
+      const revision = patch.notes.find((n) => n.id === original.id)!.revision;
+      acknowledge(revision);
+      if (current.current.vault?.root !== root) return true;
+      const activeVersion = current.current.vault?.index_version ?? 0;
+      if (activeVersion < patch.base) {
+        await applySnapshot(
+          await invoke<Snapshot>("refresh_vault", { vaultRoot: root }),
+        );
+      } else {
+        setVault((v) =>
+          v?.root === root && v.index_version === patch.base
+            ? applyNotePatch(v, patch)
+            : v,
+        );
+      }
+      const targets = patch.added_edges
+        .filter((e) => e.source === original.id || e.target === original.id)
+        .map((e) => (e.source === original.id ? e.target : e.source));
       if (targets.length)
         feedback.action({
           kind: "connect",
-          node: state.doc.id,
+          node: original.id,
           targets,
-          subject: next.notes.find((n) => n.id === state.doc!.id)?.subject_id,
+          subject: patch.notes.find((n) => n.id === original.id)?.subject_id,
         });
-      if (!revision)
-        throw new Error(
-          "The note was saved but could not be indexed. Refresh to inspect it.",
-        );
-      setDoc({ ...state.doc, content: state.text, revision });
-      setConflict(null);
-      setStatus("All changes saved");
-      return true;
+      return current.current.text === state.text;
     } catch (e) {
+      if (committed) {
+        fail(
+          "The note was saved. Refresh the vault to update its graph.",
+          true,
+        );
+        return current.current.text === state.text;
+      }
       if (typeof e === "object" && e && "code" in e && e.code === "conflict") {
         try {
           const disk = await invoke<Document>("read_note", {
@@ -397,6 +499,7 @@ export function useWorkspace() {
       setStatus("Save failed — edits retained");
       return false;
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
@@ -435,6 +538,7 @@ export function useWorkspace() {
     const id =
       create.trim().replaceAll("\\", "/").replace(/\.md$/i, "") + ".md";
     try {
+      await persisting.current;
       const [next, created] = await invoke<[Snapshot, Document]>(
         "create_note",
         {
@@ -446,6 +550,8 @@ export function useWorkspace() {
       );
       setVault(next);
       exploration.selectNote(created.id);
+      focusCreated.current = created.id;
+      setMode("edit");
       setDoc(created);
       setText(created.content);
       setCreate(null);
@@ -466,43 +572,105 @@ export function useWorkspace() {
     setBusy(true);
     setError("");
     try {
+      await persisting.current;
       const next = await invoke<Snapshot>("organize", {
         vaultRoot: vault.root,
         action,
       });
       setVault(next);
       return next;
-    } catch (e) {
-      fail(e, true);
-      return null;
     } finally {
       setBusy(false);
     }
   }
   function selectLocation(location: Location) {
+    const active = current.current.vault;
+    if (!active) return;
     if (
-      JSON.stringify(location) ===
-      JSON.stringify(current.current.vault?.organization.location)
-    ) {
-      if (scopeKey(exploration.scope) !== scopeKey(baseScope(location)))
-        navigateGraph("location");
+      sameLocation(
+        desired.current?.location ?? active.organization.location,
+        location,
+      ) &&
+      scopeKey(exploration.scope) === scopeKey(baseScope(location)) &&
+      !current.current.doc
+    )
       return;
-    }
-    guard("Switch location?", () => {
-      void organize({ kind: "select", location }).then((next) => {
-        if (next) {
-          setDoc(null);
-          setText("");
-          setConflict(null);
-          setReview(false);
-          setQuery("");
-          feedback.action({
-            kind: location.subject_id || location.neuron_id ? "focus" : "leave",
-            subject: location.subject_id ?? undefined,
-          });
-        }
-      });
-    });
+    guard(
+      "Switch location?",
+      () => {
+        const root = active.root;
+        if (!availableLocation(active.organization, location)) return;
+        loadSerial.current++;
+        loadingNote.current = false;
+        setBusy(false);
+        setDoc(null);
+        setText("");
+        setConflict(null);
+        setReview(false);
+        setQuery("");
+        setError("");
+        // A click in the already persisted scope can also leave a linked-note or All Notes view.
+        if (sameLocation(active.organization.location, location))
+          exploration.enter(baseScope(location));
+        setVault((v) =>
+          v?.root === root
+            ? { ...v, organization: { ...v.organization, location } }
+            : v,
+        );
+        feedback.action({
+          kind: location.neuron_id ? "focus" : "leave",
+          subject: location.subject_id ?? undefined,
+        });
+        // Retain distinct earlier clicks only while the write is in flight. If the
+        // last target disappears, the last surviving choice still wins.
+        const queued = desired.current;
+        const previous =
+          queued?.root === root
+            ? [queued.location, ...queued.previous]
+            : [active.organization.location];
+        desired.current = {
+          root,
+          location,
+          previous: previous.filter((l) => !sameLocation(l, location)),
+        };
+        if (persisting.current) return;
+        persisting.current = (async () => {
+          while (desired.current) {
+            const request = desired.current;
+            try {
+              await invoke("persist_location", {
+                vaultRoot: request.root,
+                location: request.location,
+              });
+              if (desired.current === request) desired.current = null;
+            } catch (e) {
+              if (desired.current !== request) continue;
+              const invalid =
+                typeof e === "object" &&
+                e !== null &&
+                "code" in e &&
+                e.code === "location";
+              if (!invalid) desired.current = null;
+              if (current.current.vault?.root === request.root) {
+                try {
+                  await applySnapshot(
+                    await invoke<Snapshot>("refresh_vault", {
+                      vaultRoot: request.root,
+                    }),
+                  );
+                } catch (refreshError) {
+                  fail(refreshError);
+                }
+                if (desired.current === request) desired.current = null;
+                if (!invalid || !desired.current) fail(e, true);
+              } else desired.current = null;
+            }
+          }
+          persisting.current = null;
+        })();
+      },
+      true,
+    );
   }
   async function refresh() {
     if (!vault || busy) return;
@@ -553,8 +721,17 @@ export function useWorkspace() {
   const selected = vault?.notes.find((n) => n.id === doc?.id);
   const unresolved =
     vault?.links.filter((l) => l.source === doc?.id && !l.target) ?? [];
+  const flushLocation = useCallback(() => persisting.current, []);
   return {
     initialReady,
+    opening,
+    retryOpen: () => opening?.issue && void openFolder(opening.path),
+    cancelOpen: () => setOpening(null),
+    takeCreatedFocus(id: string) {
+      if (focusCreated.current !== id) return false;
+      focusCreated.current = null;
+      return true;
+    },
     exploration,
     navigateGraph,
     vault,
@@ -568,6 +745,7 @@ export function useWorkspace() {
     fail,
     organize,
     selectLocation,
+    flushLocation,
     error,
     setError,
     status,

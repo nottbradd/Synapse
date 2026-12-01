@@ -173,7 +173,7 @@ try {
     .getByRole("button", { name: "Close preferences", exact: true })
     .click();
   await page.locator(".note-row").click();
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Create study materials", exact: true }).click();
   await page
     .getByLabel("Number of study items", { exact: true })
     .selectOption("3");

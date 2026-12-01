@@ -1,20 +1,12 @@
-# Startup, foreground return and sound — 0.9.0
+# Startup, foreground return and sound
 
-Startup and foreground return are silent, disposable presentation layers. Neither unlocks audio, edits a note, invokes AI, moves a graph node or takes native focus. The sound synthesis and gain staging from 0.7.0 are unchanged. `useWorkspace.initialReady` separates actual restoration from construction: the 250 ms preparation budget begins after the workspace is ready, and a slow restore retains the existing restoration screen.
+## First link
 
-## Integration and timing
+The document shell paints the local frosted backdrop, the wordmark and the three-point oxblood mark while the native vault restore runs. Once React commits the usable workspace, the first eligible foreground frame samples the current graph. It unfolds the same mark into one visible point with up to two of its actual neighbors over 840 ms. The live links, labels and sidebar fade in around that point. An empty or disconnected graph, the welcome screen or an unfinished layout gets a 160 ms compositor fade over already-live controls. The layer stops accepting animation work on the main thread while a dense canvas paints. The opening samples at most 256 links and reads the renderer’s projected geometry without changing the camera or waiting for a layout worker or fonts.
 
-The v3 opening uses the approved mark with open circular terminals. On a populated desktop, fourteen named crosshairs orbit on ellipses of different sizes, phases and signed speeds. The mark draws above them. Each agent leaves its orbit when its first job is ready. The planner uses each measured target and a seeded schedule to calculate travel, writing pauses and independent finishing times. Each crosshair shrinks at its last working position for 160 ms, with the name badge fading in the first third of that time.
+The Rust process grants startup once, on native foreground. Hidden launch defers the visual handoff until the window is shown. The launch claim is requested while the vault opens. The 250 ms readiness budget bounds an outstanding claim after restore. Reduced motion or a disabled startup preference exposes the ready workspace immediately. Pointer, keyboard, composition and scroll events synchronously dismiss the decoration and continue to their original targets. Backgrounding, resize and modals also release it. Both effects are silent.
 
-The populated timeline starts with 900 ms of orbit. Construction ends at 4060 ms and the presentation ends at 4460 ms. Smaller layouts scale the crew and sparse layouts finish earlier. One 300 ms outline pulse follows construction in the existing subject colours. The JavaScript and CSS watchdogs release at 4900 ms. The separate pre-paint preparation budget is 250 ms. Hidden tray launch suspends preparation until foreground presentation. DOM focus and the native `synapse-window-shown` notification wake preparation. Rust checks native visibility and focus before granting the one-use launch claim. Late preparation reveals the interactive workspace.
-
-Pointer, keyboard, touch, wheel, scroll and composition input synchronously remove startup concealment before the application handler, without cancelling or replaying the input. Modal/editor precedence, unmount, backgrounding, resize, DPR, late fonts, actual layout changes and errors use one idempotent cleanup path. Only owned attributes are restored. Overlays are `aria-hidden`, have no focus targets and use `pointer-events: none`. Temporary observers, RAF, timers, sprites and task collections are released; no animation loop runs at idle.
-
-`src-tauri/src/startup.rs` creates a UUID and atomic one-use claim for the native process. Hidden/minimised/unfocused windows cannot consume a claim. Guarded session storage and a singleton provide additional protection, including unavailable storage and Strict Mode. Reloading, remounting or navigating cannot replay a consumed launch. Full overrides the OS reduction preference; Reduced bypasses both effects; Follow Windows uses the OS setting. Startup animation and Return animation are independent, default enabled when absent, and do not rewrite existing saved preferences on load.
-
-## Real graph presentation
-
-`GraphScene.presentation()` supplies settled projection, clipping, real node sprites, placed labels and connection curves. It examines up to 96 candidate nodes and 256 links, selecting up to six nodes and four edges for construction. The first node is boxed and its copies drag from that master. A writing agent types each selected visible graph label at its measured left edge using the live font, baseline and opacity. Connections begin at the source anchor, follow the pen to the destination and settle onto the live cubic curve. The closing outline follows each eligible visible diamond or junction within the candidate limit. The live graph takes over at the measured coordinates.
+The performance marks `synapse.workspace:restore-start` and `synapse.workspace:usable` bracket restoration through the committed controls. `synapse.startup:start` records the chosen mode, number of real branches and target duration. The `synapse.startup` measure ends when completion or interruption is handled. `synapse.startup:fade-finished` records the fallback animation’s elapsed time on the compositor timeline. A busy canvas can delay the completion callback.
 
 ## Foreground return
 
@@ -23,19 +15,6 @@ Pointer, keyboard, touch, wheel, scroll and composition input synchronously remo
 The approximately 280 ms overlay traces a few chrome edges, sends up to three signals along actual graph connections and briefly emphasizes receiving cores. CSS and JavaScript cleanup deadlines are 400 ms. All workspace content stays visible; there are no cursors, typing, duplication or camera changes. Retained editor focus is allowed; actual typing, scrolling, pointer input or IME composition takes precedence.
 
 `dialogs.ts` wraps native open/save calls with `withNativeDialog`. A depth counter suppresses the entire operation through success, cancellation or error, plus a bounded 1200 ms tail for late focus restoration. Blocking app modals and the permission-bearing reminder test are also suppressed. No permanent suppression or idle polling is used.
-
-## Marker inventory
-
-Snapshot selection examines at most 64 markers and chooses at most 20 UI targets. It rejects hidden, offscreen, clipped scrolling rows, zero-size, sensitive and actively edited regions and overlapping opacity targets. The sidebar surface affects its background only, so separately assembled children are never double-hidden.
-
-| Location        | Markers                                                                                                                                                                   |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Sidebar         | Surface, separate brand icon and text, collapse control, vault heading, search, new note, individual navigation rows, actions and footer; compact rail uses fewer targets |
-| Graph           | Bounded actual node/edge sample from GraphScene; visible scope heading and count (`text`), empty message and controls (`box`)                                               |
-| Welcome         | Mark, Synapse heading (`text`), Open vault and Preferences buttons                                                                                                        |
-| Existing drawer | Header and toolbar chrome only; editor/note bodies are never reconstructed                                                                                                |
-
-UI lettering uses the visible text range, measured glyph advances and complete Unicode graphemes. Explicit label markers identify eligible navigation captions. Empty search fields supply their placeholders. Typed previews use the decorative canvas and leave accessible text and editor contents intact. Clipped and overflowing UI captions use their live element at handover.
 
 ## Production gain policy
 
@@ -67,6 +46,8 @@ Accepted fixed-reference floors are −20 dBFS peak for selection and −40 dBFS
 The audition-only 25-cent rise reaches normal pitch in 12 ms. It is injected by the test renderer and matched to each static cue's active RMS; there is no production glide setting or second musical note. `scripts/audio-audition.mjs` assembles static-then-glide pairs in subnetwork/topic/concept order, plus same-volume before/after selection/arrival examples.
 
 ## Reproduce
+
+Run `node scripts/startup-validation.mjs` for the opening and foreground-return browser checks. On Windows, `node scripts/first-link-desktop.mjs <packaged-executable> [fixture-vault]` measures cold opening and Reduced mode with a disposable profile. The optional vault is copied. The native trace reports process launch to usable controls separately from animation duration.
 
 Run `node scripts/startup-validation.mjs` for browser lifecycle tests using the production GraphScene and both controllers, including real React Strict Mode, a 300-node scope and missing-native-focus/show regressions. A single case can be selected as the first argument and writes a separate report. Reports use the current package version. `npm test` includes native-focus reconciliation/race tests and saved-preference migration. Audio validation scripts remain available for sound changes; the historical measurements above are from the 0.7.0 audition.
 

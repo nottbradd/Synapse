@@ -1,9 +1,14 @@
 mod ai;
+mod archive;
+#[cfg(windows)]
+mod brand;
 mod commands;
 mod device;
 mod errors;
 mod flashcards;
+mod foreground;
 mod hosted;
+mod index;
 mod links;
 mod notes;
 mod organization;
@@ -58,8 +63,12 @@ pub fn run() {
             let quit =
                 tauri::menu::MenuItem::with_id(app, "quit", "Quit Synapse", true, None::<&str>)?;
             let menu = tauri::menu::Menu::with_items(app, &[&open, &quit])?;
-            tauri::tray::TrayIconBuilder::new()
-                .icon(app.default_window_icon().unwrap().clone())
+            #[cfg(windows)]
+            let icon = brand::small_icon(app.primary_monitor()?.map_or(1.0, |m| m.scale_factor()));
+            #[cfg(not(windows))]
+            let icon = app.default_window_icon().unwrap().clone();
+            let _tray = tauri::tray::TrayIconBuilder::new()
+                .icon(icon)
                 .tooltip("Synapse — study reminders")
                 .menu(&menu)
                 .on_menu_event(|app, event| {
@@ -71,6 +80,11 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                brand::follow_scale(&window, _tray)?;
+                foreground::watch(window);
+            }
             reminders::start(app.handle().clone());
             let background_start = std::env::args().any(|a| a == "--background")
                 && app
@@ -86,10 +100,17 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             startup::claim_startup,
+            foreground::workspace_is_foreground,
             commands::restore_vault,
             commands::open_vault,
             commands::read_note,
             commands::save_note,
+            commands::write_note,
+            commands::persist_location,
+            archive::subject_impact,
+            archive::archive_subject,
+            archive::archived_subjects,
+            archive::restore_subject,
             commands::refresh_vault,
             commands::rate_card,
             commands::preview_ratings,

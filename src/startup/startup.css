@@ -1,64 +1,118 @@
-/* The opaque first frame covers chrome without startup markers too. Its
-   pre-paint safety window is independent of the construction watchdog. */
-[data-swarm-gate]::after {
-  content: "";
-  position: absolute;
+/* The opening lives in the document shell so the real restore and its reveal
+   share one mark, one backdrop and the same first painted frame. */
+.first-link-opening {
+  /* One reference pixel in the approved 896 × 459 client composition. */
+  --first-link-unit: clamp(0.9px, min(0.111607vw, 0.217865dvh), 1.8px);
+  position: fixed;
   inset: 0;
   z-index: 89;
-  background: var(--canvas);
+  overflow: hidden;
   pointer-events: none;
+  user-select: none;
+  text-align: center;
+  color: var(--accent);
 }
-[data-swarm-gate="preparing"]::after {
+body:has(.app[data-workspace-ready]:not([data-swarm-gate], [data-first-link]))
+  .first-link-opening {
+  display: none;
+}
+.first-link-mark,
+.first-link-copy {
+  position: absolute;
+  left: 50%;
+  top: 38%;
+}
+.first-link-mark {
+  width: var(--first-link-unit);
+  height: var(--first-link-unit);
+  overflow: visible;
+  opacity: var(--mark-alpha, 1);
+}
+.first-link-point path {
+  stroke: var(--text);
+  stroke-width: 1;
+  fill: var(--frost);
+}
+.first-link-copy {
+  width: 100%;
+  transform: translate(-50%, 0);
+  margin-top: calc(39 * var(--first-link-unit));
+  color: var(--text);
+  opacity: var(--word-alpha, 1);
+}
+.first-link-copy strong {
+  display: block;
+  font:
+    650 calc(43 * var(--first-link-unit))/1.2 Manrope,
+    "Segoe UI",
+    sans-serif;
+  letter-spacing: -0.035em;
+}
+.first-link-copy span {
+  display: block;
+  margin-top: calc(5 * var(--first-link-unit));
+  font:
+    400 calc(13 * var(--first-link-unit))/1.54 Geist,
+    "Segoe UI",
+    sans-serif;
+  color: var(--muted);
+}
+.app:is([data-swarm-gate], [data-first-link="graph"])
+  :is(.graph-surface, .all-notes-canvas) {
+  opacity: max(var(--first-link-map, 0), var(--opening-safety, 0));
+}
+.app:is([data-swarm-gate], [data-first-link="graph"]) > :not(.graph, [inert]),
+.app:is([data-swarm-gate], [data-first-link="graph"])
+  > .graph
+  > :not(.graph-surface, .all-notes-canvas) {
+  opacity: max(var(--first-link-chrome, 0), var(--opening-safety, 0));
+}
+/* If the render loop stalls, the compositor still returns live controls.
+   Hidden launches arm this only on their first visible presentation. */
+@property --opening-safety {
+  syntax: "<number>";
+  initial-value: 0;
+  inherits: true;
+}
+.app[data-swarm-gate="preparing"] {
+  animation: first-link-safety 250ms steps(1, end) forwards;
+}
+.app[data-first-link="graph"] {
+  animation: first-link-safety-reveal 960ms steps(1, end) forwards;
+}
+@keyframes first-link-safety {
+  to {
+    --opening-safety: 1;
+  }
+}
+@keyframes first-link-safety-reveal {
+  to {
+    --opening-safety: 1;
+  }
+}
+body:has(.app[data-swarm-gate="preparing"]) .first-link-opening {
   animation: swarm-overlay-safety 250ms steps(1, end) forwards;
 }
-[data-swarm-gate="preparing"] [data-swarm] {
-  animation: swarm-gate-safety 250ms steps(1, end) forwards;
+body:has(.app[data-first-link="graph"]) .first-link-opening {
+  animation: first-link-end 960ms steps(1, end) forwards;
 }
-[data-swarm-gate="hidden"] [data-swarm] {
-  opacity: 0;
+/* Fade a single composited image over the already-live workspace. A busy
+   first canvas paint cannot stretch the fade by starving a JavaScript loop. */
+body:has(.app[data-first-link="fade"]) .first-link-opening {
+  background: var(--workspace-backdrop);
+  will-change: opacity;
 }
-@keyframes swarm-gate-safety {
-  from {
-    opacity: 0;
-  }
+@keyframes first-link-end {
   to {
-    opacity: 1;
+    visibility: hidden;
   }
 }
-:root {
-  --swarm-startup-deadline: 4900ms;
+
+.graph-surface {
+  position: absolute;
+  inset: 0;
 }
-[data-swarm-hidden="true"] {
-  animation: swarm-reveal-safety var(--swarm-startup-deadline) steps(1, end)
-    forwards;
-}
-@keyframes swarm-reveal-safety {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-[data-swarm-gate] [data-swarm-surface],
-[data-swarm-surface-hidden="true"] {
-  animation: swarm-surface-safety var(--swarm-startup-deadline) steps(1, end)
-    forwards;
-}
-[data-swarm-gate="preparing"] [data-swarm-surface] {
-  animation-duration: 250ms;
-}
-[data-swarm-gate="hidden"] [data-swarm-surface] {
-  animation-play-state: paused;
-}
-@keyframes swarm-surface-safety {
-  from {
-    background: transparent;
-    border-color: transparent;
-    backdrop-filter: none;
-    box-shadow: none;
-  }
-}
+/* The returning-window pulse has its own shorter safety deadline. */
 .swarm-overlay {
   position: fixed;
   inset: 0;
@@ -66,8 +120,7 @@
   pointer-events: none;
   overflow: hidden;
   contain: strict;
-  animation: swarm-overlay-safety var(--swarm-startup-deadline) steps(1, end)
-    forwards;
+  animation: swarm-overlay-safety 400ms steps(1, end) forwards;
 }
 @keyframes swarm-overlay-safety {
   to {
@@ -78,67 +131,4 @@
   position: absolute;
   inset: 0;
   pointer-events: none;
-}
-.swarm-opening-shade {
-  position: absolute;
-  inset: 0;
-  background: var(--canvas);
-}
-.swarm-opening-mark {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  pointer-events: none;
-  transform-origin: center;
-}
-.swarm-opening-mark svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-.swarm-cursor {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 0;
-  height: 0;
-  transform-origin: 0 0;
-  color: var(--agent-color);
-  will-change: transform, opacity;
-}
-.swarm-cursor svg {
-  position: absolute;
-  left: -13px;
-  top: -13px;
-  width: 26px;
-  height: 26px;
-  max-width: none;
-  overflow: visible;
-}
-.swarm-press svg {
-  transform: scale(0.74);
-}
-.swarm-name {
-  position: absolute;
-  left: 10px;
-  top: 9px;
-  white-space: nowrap;
-  color: var(--frost);
-  background: var(--agent-color);
-  border-radius: 3px;
-  padding: 0 4.5px;
-  font:
-    600 10.5px/15px Geist,
-    system-ui,
-    sans-serif;
-}
-.startup-restoring {
-  display: grid;
-  place-items: center;
-  height: 100vh;
-  color: var(--muted);
-}
-.graph-surface {
-  position: absolute;
-  inset: 0;
 }

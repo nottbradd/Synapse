@@ -230,7 +230,7 @@ await page
   .getByRole("button", { name: "Close review", exact: true })
   .first()
   .click();
-await page.getByRole("button", { name: "All Neurons", exact: true }).click();
+await page.getByRole("button", { name: "Networks", exact: true }).click();
 await page.waitForTimeout(1600);
 const end = await page.evaluate(async () => {
   const r = window.captureRecording;

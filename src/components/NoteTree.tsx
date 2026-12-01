@@ -48,7 +48,7 @@ export default function NoteTree({
   // Large trees start with their folders folded. Flat folders still expose
   // every note through paging, without mounting thousands of buttons at once.
   const large = notes.length > 240;
-  const pageSize = 100;
+  const pageSize = large ? 24 : 100;
   function render(
     branch: Branch,
     depth: number,

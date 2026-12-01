@@ -53,7 +53,7 @@ const history = await readFile(
 ).catch(() => null);
 const study = () => invoke("study_list", { vaultRoot: s.root });
 const create = async (kind) => {
-  await p.getByRole("button", { name: "Create", exact: true }).click();
+  await p.getByRole("button", { name: "Create study materials", exact: true }).click();
   await p.getByRole("tab", { name: kind, exact: true }).click();
   await expect(p.getByLabel("Study request")).toBeVisible();
 };

@@ -5,6 +5,80 @@ use crate::{
     vault,
 };
 use std::{collections::HashMap, fs};
+#[cfg(windows)]
+#[test]
+fn a_temporary_windows_reader_delays_publish_and_keeps_external_edits() {
+    use std::{
+        io::Write,
+        os::windows::fs::OpenOptionsExt,
+        time::{Duration, Instant},
+    };
+    for changed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let note = root.join("open.md");
+        fs::write(&note, "old").unwrap();
+        let mut reader = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(3)
+            .open(&note)
+            .unwrap();
+        let workspace = root.clone();
+        let saving = std::thread::spawn(move || {
+            vault::atomic_write(
+                &workspace,
+                "open.md",
+                "my draft",
+                Some(&notes::hash("old")),
+                true,
+            )
+        });
+        let start = Instant::now();
+        while !fs::read_dir(&root).unwrap().flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".synapse-save-")
+        }) {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(24));
+        if changed {
+            reader.set_len(0).unwrap();
+            reader.write_all(b"external").unwrap();
+            reader.sync_all().unwrap();
+        }
+        drop(reader);
+        let result = saving.join().unwrap();
+        if changed {
+            assert_eq!(result.unwrap_err().code, "conflict");
+            assert_eq!(fs::read_to_string(&note).unwrap(), "external");
+        } else {
+            result.unwrap();
+            assert_eq!(fs::read_to_string(&note).unwrap(), "my draft");
+        }
+    }
+}
+#[test]
+fn cached_organization_requires_the_current_disk_revision() {
+    use crate::organization;
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path().canonicalize().unwrap();
+    let indexed = organization::ensure(&root, &[]).unwrap();
+    let revision = organization::indexed_revision(&root, &indexed)
+        .unwrap()
+        .unwrap();
+    let mut external = indexed.clone();
+    external.neurons[0].name = "External edit".into();
+    organization::save(&root, &external, Some(&revision)).unwrap();
+    assert_eq!(
+        organization::indexed_revision(&root, &indexed).unwrap(),
+        None
+    );
+    assert!(organization::write_metadata(&root, &indexed, Some(&revision)).is_err());
+    assert_eq!(organization::load(&root).unwrap().0, external);
+}
 #[test]
 fn frontmatter_and_subject_precedence() {
     let n = notes::parse(
@@ -281,4 +355,43 @@ fn synthetic_500_note_scan() {
     assert_eq!(snapshot.notes.len(), 500);
     assert_eq!(snapshot.edges.len(), 500);
     assert_eq!(snapshot.cards.len(), 500);
+}
+
+#[test]
+fn incremental_edits_match_full_scan_with_aliases_reverse_links_and_duplicate_cards() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    fs::write(
+        root.join("A.md"),
+        "---\ntitle: Shared\n---\n[[B]]\nTerm :: Answer\nOther :: B",
+    )
+    .unwrap();
+    fs::write(
+        root.join("B.md"),
+        "[[Shared]] [[./C]] [[Other title]]\nTerm :: Answer",
+    )
+    .unwrap();
+    let mut index = vault::scan(&root).unwrap();
+    let card_id = index.cards[0].id.clone();
+    flashcards::rate_at(&root, &card_id, Rating::Good, 1456000000).unwrap();
+    index = vault::scan(&root).unwrap();
+    for (id, text) in [
+        ("C.md", "---\ntitle: Shared\n---\n[[B]]"),
+        ("A.md", "---\ntitle: Other title\n---\n[[C]]"),
+        ("C.md", "---\ntitle: [\n---\n[[B]]\nBroken :: Candidate"),
+        ("C.md", "---\ntitle: Shared\n---\nTerm :: Answer"),
+        ("B.md", "[[A]] [[Shared]] [[./C]]\nA new :: Card"),
+    ] {
+        fs::write(root.join(id), text).unwrap();
+        let patch = index.index_note(id, text);
+        let scanned = vault::scan(&root).unwrap();
+        assert_eq!(index.notes, scanned.notes, "notes after {id}");
+        assert_eq!(index.links, scanned.links, "links after {id}");
+        assert_eq!(index.edges, scanned.edges, "edges after {id}");
+        assert_eq!(index.cards, scanned.cards, "cards after {id}");
+        assert_eq!(index.history, scanned.history);
+        assert_eq!(index.warnings, scanned.warnings);
+        assert!(patch.notes.iter().any(|n| n.id == id));
+        assert!(patch.version > patch.base);
+    }
 }

@@ -301,7 +301,7 @@ fn subject_folder(root: &Path, subject_id: &str) -> Result<String> {
         .neurons
         .iter()
         .find(|n| n.id == subject.neuron_id)
-        .ok_or_else(|| study::invalid("Subject Neuron is missing"))?;
+        .ok_or_else(|| study::invalid("The subject’s network is missing"))?;
     std::fs::create_dir_all(vault::contained(root, &neuron.path, false)?)?;
     let folder = organization::directory(root, &neuron.path, &subject.name)?;
     org.subjects

@@ -7,7 +7,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::Write,
     path::{Component, Path, PathBuf},
 };
@@ -22,8 +22,13 @@ pub const IGNORED: &[&str] = &[
     ".obsidian",
     ".trash",
 ];
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Snapshot {
+    pub index_version: u64,
+    // Keep every source of a duplicate card so that editing its first occurrence
+    // can promote the next source without rereading any other Markdown.
+    #[serde(skip)]
+    pub(crate) card_sources: BTreeMap<String, Vec<Card>>,
     pub root: String,
     pub name: String,
     pub organization: Organization,
@@ -96,6 +101,35 @@ pub fn read(root: &Path, id: &str) -> Result<notes::Document> {
         content,
     })
 }
+// Windows readers can briefly allow reads while denying replacement of a file.
+fn retry_file_lock(
+    path: &Path,
+    error: &std::io::Error,
+    delays: &mut impl Iterator<Item = u64>,
+) -> bool {
+    if !cfg!(windows)
+        || !matches!(error.raw_os_error(), Some(5 | 32 | 33))
+        || path.metadata().is_ok_and(|m| m.permissions().readonly())
+    {
+        return false;
+    }
+    if let Some(delay) = delays.next() {
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        return true;
+    }
+    false
+}
+fn disk_revision(path: &Path, delays: &mut impl Iterator<Item = u64>) -> Result<Option<String>> {
+    loop {
+        match std::fs::read_to_string(path) {
+            Ok(s) => return Ok(Some(notes::hash(&s))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if retry_file_lock(path, &e, delays) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
 pub fn atomic_write(
     root: &Path,
     id: &str,
@@ -104,12 +138,8 @@ pub fn atomic_write(
     markdown: bool,
 ) -> Result<()> {
     let path = contained(root, id, markdown)?;
-    let current = match std::fs::read_to_string(&path) {
-        Ok(s) => Some(notes::hash(&s)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
-    if current.as_deref() != expected {
+    let mut delays = [8, 16, 32, 64, 96].into_iter();
+    if disk_revision(&path, &mut delays)?.as_deref() != expected {
         return Err(Error::new(
             "conflict",
             "The file changed on disk. Compare the disk version before saving.",
@@ -125,32 +155,50 @@ pub fn atomic_write(
         .tempfile_in(parent)?;
     temp.write_all(content.as_bytes())?;
     temp.as_file().sync_all()?;
-    let latest = match std::fs::read_to_string(&path) {
-        Ok(s) => Some(notes::hash(&s)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
-    if latest != current {
-        return Err(Error::new(
-            "conflict",
-            "The file changed during save. Your edits remain in the editor.",
-        ));
+    loop {
+        // Check both containment and revision again on every replacement attempt.
+        contained(root, id, markdown)?;
+        if disk_revision(&path, &mut delays)?.as_deref() != expected {
+            return Err(Error::new(
+                "conflict",
+                "The file changed during save. Your edits remain in the editor.",
+            ));
+        }
+        if expected.is_none() {
+            temp.persist_noclobber(&path)
+                .map_err(|e| Error::new("conflict", e.error))?;
+            return Ok(());
+        }
+        match temp.persist(&path) {
+            Ok(_) => return Ok(()),
+            Err(e) if retry_file_lock(&path, &e.error, &mut delays) => temp = e.file,
+            Err(_) if markdown && path.metadata().is_ok_and(|m| m.permissions().readonly()) => {
+                return Err(Error::new(
+                    "io",
+                    "This note is read-only. Make the file writable and choose Save again.",
+                ))
+            }
+            Err(e) => return Err(Error::new("io", e.error)),
+        }
     }
-    contained(root, id, markdown)?;
-    if expected.is_none() {
-        temp.persist_noclobber(&path)
-            .map_err(|e| Error::new("conflict", e.error))?;
-    } else {
-        temp.persist(&path).map_err(|e| Error::new("io", e.error))?;
-    }
-    Ok(())
 }
 pub fn scan(root: &Path) -> Result<Snapshot> {
+    scan_with_timing(root, |_, _| {})
+}
+
+fn scan_with_timing(
+    root: &Path,
+    mut record: impl FnMut(&str, std::time::Duration),
+) -> Result<Snapshot> {
+    use std::time::Instant;
+    let start = Instant::now();
     crate::transactions::recover(root)?;
+    crate::archive::recover(root)?;
     let mut notes = Vec::new();
     let mut contents = HashMap::new();
-    let mut cards = Vec::new();
+    let mut card_sources = BTreeMap::new();
     let mut warnings = Vec::new();
+    let mut paths = Vec::new();
     for entry in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
@@ -181,33 +229,74 @@ pub fn scan(root: &Path) -> Result<Snapshot> {
             .map_err(|e| Error::new("path", e))?
             .to_string_lossy()
             .replace('\\', "/");
-        let result: Result<Note> = (|| {
-            let doc = read(root, &id)?;
-            let note = notes::parse(&id, &doc.content)?;
-            contents.insert(id.clone(), doc.content);
-            Ok(note)
-        })();
-        match result {
-            Ok(note) => notes.push(note),
+        paths.push(id);
+    }
+    // Overlap Windows file opens while keeping the normal path and reparse checks
+    // on every read. Each worker owns its output; final order is deterministic.
+    let read_batch = |ids: &[String]| {
+        ids.iter()
+            .map(|id| {
+                let content =
+                    contained(root, id, true).and_then(|path| Ok(std::fs::read_to_string(path)?));
+                (id, content)
+            })
+            .map(|(id, content)| (id.clone(), content))
+            .collect::<Vec<_>>()
+    };
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let batches = if paths.len() < 128 || workers == 1 {
+        vec![read_batch(&paths)]
+    } else {
+        std::thread::scope(|scope| {
+            let tasks = paths
+                .chunks(paths.len().div_ceil(workers))
+                .map(|chunk| {
+                    std::thread::Builder::new().spawn_scoped(scope, move || read_batch(chunk))
+                })
+                .collect::<std::io::Result<Vec<_>>>()?;
+            tasks
+                .into_iter()
+                .map(|job| {
+                    job.join()
+                        .map_err(|_| Error::new("read", "Could not finish reading the folder"))
+                })
+                .collect::<Result<Vec<_>>>()
+        })?
+    };
+    record("enumerate_and_read", start.elapsed());
+    for (id, result) in batches.into_iter().flatten() {
+        let content = match result {
+            Ok(content) => content,
             Err(e) => {
                 warnings.push(format!("{}: {}", id, e.message));
-                // Malformed frontmatter must not make an existing note disappear from the editor.
-                if let Ok(doc) = read(root, &id) {
-                    notes.push(Note {
-                        id: id.clone(),
-                        title: id.clone(),
-                        subject: Default::default(),
-                        subject_id: String::new(),
-                        neuron_id: String::new(),
-                        revision: doc.revision,
-                        neighbors: 0,
-                    });
-                }
+                continue;
+            }
+        };
+        match notes::parse(&id, &content) {
+            Ok(note) => {
+                notes.push(note);
+                contents.insert(id, content);
+            }
+            Err(e) => {
+                warnings.push(format!("{}: {}", id, e.message));
+                notes.push(Note {
+                    title: id.clone(),
+                    id,
+                    subject: Default::default(),
+                    subject_id: String::new(),
+                    neuron_id: String::new(),
+                    revision: notes::hash(&content),
+                    neighbors: 0,
+                });
             }
         }
     }
     notes.sort_by(|a, b| a.id.cmp(&b.id));
+    record("read_and_parse", start.elapsed());
+    let adopting = Instant::now();
     let organization = organization::ensure(root, &notes)?;
+    record("organization", adopting.elapsed());
+    let indexing = Instant::now();
     for note in &mut notes {
         let subject = organization.membership(note);
         note.subject_id = subject.id.clone();
@@ -215,29 +304,31 @@ pub fn scan(root: &Path) -> Result<Snapshot> {
         if !subject.legacy {
             note.subject = subject.preset;
         }
-        for mut card in flashcards::parse(
+        let found = scoped_cards(
             note,
             contents.get(&note.id).map(String::as_str).unwrap_or(""),
-        ) {
-            card.content_id = subject
-                .card_keys
-                .get(&card.content_id)
-                .cloned()
-                .unwrap_or(card.content_id);
-            card.id = format!("{}:{}", subject.id, card.content_id);
-            cards.push(card);
+            subject,
+        );
+        if !found.is_empty() {
+            card_sources.insert(note.id.clone(), found);
         }
     }
-    cards.sort_by(|a, b| a.source.cmp(&b.source));
-    cards.dedup_by(|a, b| a.id == b.id);
     let mut seen = std::collections::HashSet::new();
-    cards.retain(|c| seen.insert(c.id.clone()));
+    let cards: Vec<_> = card_sources
+        .values()
+        .flatten()
+        .filter(|c| seen.insert(c.id.clone()))
+        .cloned()
+        .collect();
     let (links, edges) = links::build_scoped(&mut notes, &contents, Some(&organization));
     let (history, review_error) = match flashcards::migrate(root, &cards) {
         Ok(h) => (h, None),
         Err(e) => (History::default(), Some(e.message)),
     };
+    record("index", indexing.elapsed());
     Ok(Snapshot {
+        index_version: 0,
+        card_sources,
         root: root.to_string_lossy().into(),
         name: root
             .file_name()
@@ -253,4 +344,49 @@ pub fn scan(root: &Path) -> Result<Snapshot> {
         warnings,
         review_error,
     })
+}
+#[cfg(test)]
+#[test]
+#[ignore = "requires a supplied fixture; copies only its Markdown into a temporary vault"]
+fn profile_disposable_open() {
+    let fixture = std::path::PathBuf::from(std::env::var_os("SYNAPSE_QA_FIXTURE").unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    for entry in WalkDir::new(&fixture)
+        .into_iter()
+        .filter_entry(|e| e.file_name() != ".synapse")
+    {
+        let entry = entry.unwrap();
+        if entry.file_type().is_file() && entry.path().extension().is_some_and(|e| e == "md") {
+            let dest = root.join(entry.path().strip_prefix(&fixture).unwrap());
+            std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            std::fs::copy(entry.path(), dest).unwrap();
+        }
+    }
+    for phase in ["fresh", "restore"] {
+        let snap = scan_with_timing(&root, |stage, d| {
+            println!("{phase} {stage} {:.2} ms", d.as_secs_f64() * 1000.)
+        })
+        .unwrap();
+        println!(
+            "{phase} {} notes, {} links",
+            snap.notes.len(),
+            snap.edges.len()
+        );
+    }
+}
+
+pub(crate) fn scoped_cards(
+    note: &Note,
+    content: &str,
+    subject: &organization::SubjectRecord,
+) -> Vec<Card> {
+    let mut cards = flashcards::parse(note, content);
+    for card in &mut cards {
+        if let Some(key) = subject.card_keys.get(&card.content_id) {
+            card.content_id = key.clone();
+        }
+        card.id = format!("{}:{}", subject.id, card.content_id);
+    }
+    cards
 }

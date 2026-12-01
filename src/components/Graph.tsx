@@ -1,6 +1,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type RefObject,
@@ -10,7 +11,7 @@ import { ArrowLeft, Focus, Minus, Plus, RotateCcw } from "lucide-react";
 import type { Exploration, GraphAction } from "../interaction/exploration";
 import type { SettledNetwork } from "../interaction/allNotesLayout";
 import AllNotesGraph from "./AllNotesGraph";
-import type { Snapshot } from "../types";
+import type { Location, Snapshot } from "../types";
 import { GraphScene } from "../interaction/graphScene";
 import { nodeScreenRadius, type SceneNode } from "../interaction/topology";
 import { useReducedMotion } from "../hooks/useReducedMotion";
@@ -28,12 +29,32 @@ export interface GraphProps {
   auxiliaryOpen?: boolean;
   onOpen: (id: string) => void;
   onNewNote: () => void;
+  onNewSubject: (network?: string) => void;
+  onNewNetwork: () => void;
+  onArchives: () => void;
+  onLocation: (location: Location) => void;
 }
 export default function Graph(props: GraphProps) {
-  // App keys this component by vault root. Only this vault's last topology is retained.
+  // Keep the most recent worker layouts for quick returns within this vault.
   const [cache] = useState(() => new Map<string, SettledNetwork>());
-  return props.exploration.scope.kind === "all-notes" ? (
-    <AllNotesGraph {...props} cache={cache} />
+  const counts = useMemo(() => {
+    const groups = new Map<string, number>();
+    for (const note of props.snapshot.notes)
+      groups.set(note.subject_id, (groups.get(note.subject_id) ?? 0) + 1);
+    return groups;
+  }, [props.snapshot.notes]);
+  const scope = props.exploration.scope;
+  const subject =
+    scope.kind === "subnetwork" && (counts.get(scope.subject) ?? 0) >= 240
+      ? props.snapshot.organization.subjects.find((s) => s.id === scope.subject)
+      : undefined;
+  return scope.kind === "all-notes" || subject ? (
+    <AllNotesGraph
+      key={subject?.id ?? "all"}
+      {...props}
+      subject={subject}
+      cache={cache}
+    />
   ) : (
     <ScopedGraph {...props} />
   );
@@ -50,6 +71,10 @@ function ScopedGraph({
   auxiliaryOpen = false,
   onOpen,
   onNewNote,
+  onNewSubject,
+  onNewNetwork,
+  onArchives,
+  onLocation,
 }: GraphProps) {
   const container = useRef<HTMLDivElement>(null),
     graph = useRef<ForceGraphMethods<SceneNode>>(undefined),
@@ -73,6 +98,15 @@ function ScopedGraph({
     ),
     topology = scene.topology.key;
   const [dragLayout, setDragLayout] = useState("");
+  const [browsing, setBrowsing] = useState(false);
+  const enter = (node: SceneNode) => {
+    if (node.role === "subnetwork")
+      onLocation({
+        neuron_id: node.neuron_id,
+        subject_id: node.networkNode ? null : node.subject_id,
+      });
+    else onOpen(node.id);
+  };
   const openAt = (event: MouseEvent) => {
     const bounds = container.current?.getBoundingClientRect();
     if (!bounds) return;
@@ -81,8 +115,7 @@ function ScopedGraph({
       event.clientY - bounds.top,
     );
     if (!node) return;
-    if (node.role === "subnetwork") onNavigate({ subject: node.subject_id });
-    else onOpen(node.id);
+    enter(node);
   };
   useEffect(() => scene.attach(), [scene]);
   useEffect(() => {
@@ -140,7 +173,12 @@ function ScopedGraph({
   ]);
   useEffect(() => scene.installForces(), [scene, topology]);
   useLayoutEffect(
-    () => registerPresentation(container.current!, () => scene.presentation()),
+    () =>
+      registerPresentation(
+        container.current!,
+        () => scene.presentation(),
+        (origin) => scene.firstLink(origin),
+      ),
     [scene],
   );
   const scope = exploration.scope,
@@ -153,7 +191,25 @@ function ScopedGraph({
           : scope.kind === "overview" && scope.neuron
             ? snapshot.organization.neurons.find((n) => n.id === scope.neuron)
                 ?.name
-            : "All Neurons";
+            : "Networks";
+  const root = scope.kind === "overview" && !scope.neuron;
+  const creation =
+    scope.kind === "overview"
+      ? root
+        ? "New network"
+        : "New subject"
+      : "New note";
+  const createHere = () =>
+    root
+      ? onNewNetwork()
+      : scope.kind === "overview"
+        ? onNewSubject(scope.neuron ?? undefined)
+        : onNewNote();
+  const parent =
+    scope.kind === "subnetwork"
+      ? (snapshot.organization.subjects.find((s) => s.id === scope.subject)
+          ?.neuron_id ?? null)
+      : null;
   return (
     <div
       className="graph"
@@ -233,25 +289,41 @@ function ScopedGraph({
         ref={heading}
         style={{ left: left + 28 }}
       >
-        {exploration.history.length > 0 && (
+        {(exploration.history.length > 0 ||
+          (!root && scope.kind !== "topic")) && (
           <button
             className="graph-back"
             aria-label="Back to previous network"
-            onClick={() => onNavigate("back")}
+            onClick={() =>
+              exploration.history.length
+                ? onNavigate("back")
+                : onLocation({ neuron_id: parent, subject_id: null })
+            }
           >
             <ArrowLeft size={17} /> Back
           </button>
         )}
         <h1 title={title} data-swarm="text">
-          <TransitionTitle text={title ?? "All Neurons"} />
+          <TransitionTitle text={title ?? "Networks"} />
         </h1>
         <span data-swarm="text">
           {scope.kind === "overview"
-            ? `${scene.topology.visibleNodes.length} subnetworks`
+            ? `${scene.topology.visibleNodes.length} ${root ? "network" : "subject"}${scene.topology.visibleNodes.length === 1 ? "" : "s"}`
             : scope.kind === "topic"
               ? `${Math.max(0, scene.topology.visibleNodes.length - 1)} linked concepts`
-              : `${scene.topology.visibleNodes.length} topics`}
+              : `${scene.topology.visibleNodes.length} note${scene.topology.visibleNodes.length === 1 ? "" : "s"}`}
         </span>
+        {scope.kind !== "topic" && (
+          <button className="scope-create" onClick={createHere}>
+            <Plus size={16} />
+            {creation}
+          </button>
+        )}
+        {root && (
+          <button className="scope-archives" onClick={onArchives}>
+            Archived subjects
+          </button>
+        )}
       </header>
       {scope.kind === "topic" && scene.topology.visibleNodes.length === 1 && (
         <div
@@ -269,30 +341,34 @@ function ScopedGraph({
           data-swarm="box"
           style={{ left: left + 24, right: selected ? editorWidth + 56 : 24 }}
         >
-          <h2>No notes yet</h2>
-          <button onClick={onNewNote}>
-            <Plus size={17} />
-            New note
-          </button>
+          <h2>
+            {root
+              ? "No networks yet"
+              : scope.kind === "overview"
+                ? "No subjects yet"
+                : "No notes yet"}
+          </h2>
         </div>
       )}
       <div className="graph-controls glass" ref={controls} data-swarm="box">
-        <details className="network-browser">
+        <details
+          className="network-browser"
+          onToggle={(e) => setBrowsing(e.currentTarget.open)}
+        >
           <summary aria-label="Browse current network">Browse</summary>
           <div>
-            {scene.topology.visibleNodes.map((n) => (
-              <button
-                key={n.id}
-                onClick={(e) => {
-                  e.currentTarget.closest("details")?.removeAttribute("open");
-                  if (n.role === "subnetwork")
-                    onNavigate({ subject: n.subject_id });
-                  else onOpen(n.id);
-                }}
-              >
-                {n.title}
-              </button>
-            ))}
+            {browsing &&
+              scene.topology.visibleNodes.map((n) => (
+                <button
+                  key={n.id}
+                  onClick={(e) => {
+                    e.currentTarget.closest("details")?.removeAttribute("open");
+                    enter(n);
+                  }}
+                >
+                  {n.title}
+                </button>
+              ))}
           </div>
         </details>
         <button

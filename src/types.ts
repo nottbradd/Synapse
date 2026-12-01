@@ -93,6 +93,7 @@ export interface Review {
   lapses: number;
 }
 export interface Snapshot {
+  index_version?: number;
   root: string;
   name: string;
   organization: Organization;

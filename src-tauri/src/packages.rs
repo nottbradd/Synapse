@@ -148,7 +148,7 @@ fn check_size(files: &BTreeMap<String, Vec<u8>>) -> Result<()> {
     }
     Ok(())
 }
-fn attachment(path: &str) -> bool {
+pub(crate) fn attachment(path: &str) -> bool {
     matches!(
         path.rsplit('.')
             .next()
@@ -332,7 +332,7 @@ fn validate(root: &Path, plan: &Plan) -> Result<()> {
 static MEDIA: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"!?\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))|(?m:^\s{0,3}\[[^\]\n]+\]:\s*(?:<([^>\n]+)>|(\S+)))"#).unwrap()
 });
-fn media_refs(text: &str) -> Result<Vec<(std::ops::Range<usize>, String)>> {
+pub(crate) fn media_refs(text: &str) -> Result<Vec<(std::ops::Range<usize>, String)>> {
     let (_, body) = notes::body(text)?;
     let start = text.len() - body.len();
     let safe = notes::prose(body, false);
@@ -342,7 +342,7 @@ fn media_refs(text: &str) -> Result<Vec<(std::ops::Range<usize>, String)>> {
         .map(|m| (start + m.start()..start + m.end(), m.as_str().to_owned()))
         .collect())
 }
-fn local_path(source: &str, url: &str) -> Result<Option<String>> {
+pub(crate) fn local_path(source: &str, url: &str) -> Result<Option<String>> {
     if url.starts_with('#')
         || url.starts_with("https://")
         || url.starts_with("http://")
@@ -831,7 +831,7 @@ pub fn import(
         .neurons
         .iter()
         .find(|n| n.id == nid)
-        .ok_or_else(|| Error::new("neuron", "Choose a destination Neuron"))?;
+        .ok_or_else(|| Error::new("neuron", "Choose a destination network"))?;
     let dest = organization::directory(root, &neuron.path, &name)?;
     let sid = organization::id();
     let mut subject = SubjectRecord {

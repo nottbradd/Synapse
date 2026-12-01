@@ -1,16 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { isTauri } from "@tauri-apps/api/core";
+import { isTauri, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import {
-  AlertTriangle,
-  FolderOpen,
-  Waypoints,
-  Settings2,
-  LoaderCircle,
-  X,
-} from "lucide-react";
+import { AlertTriangle, FolderOpen, Settings2, LoaderCircle, X } from "lucide-react";
 import { useWorkspace } from "./hooks/useWorkspace";
 import { useModalFocus } from "./hooks/useModalFocus";
+import BrandMark from "./components/BrandMark";
 import Graph from "./components/Graph";
 import Review from "./components/Review";
 import Sidebar, { type Action } from "./components/Sidebar";
@@ -19,6 +13,10 @@ import OrganizationDialog from "./components/OrganizationDialog";
 import Preferences from "./components/Preferences";
 import { feedback } from "./interaction/events";
 import StudyPanel from "./components/StudyPanel";
+import SubjectArchive, {
+  type RemovedSubject,
+} from "./components/SubjectArchive";
+import type { Snapshot } from "./types";
 import { useStudy } from "./hooks/useStudy";
 import { useReducedMotion } from "./hooks/useReducedMotion";
 import {
@@ -52,8 +50,18 @@ export default function App() {
   }, [vault?.root]);
   useEffect(() => {
     if (!isTauri()) return;
+    const native = getCurrentWindow();
     return attachNativeFocus(
-      getCurrentWindow(),
+      {
+        isFocused: () =>
+          invoke<boolean>("workspace_is_foreground").catch(() =>
+            native.isFocused(),
+          ),
+        onFocusChanged: (handler) => native.onFocusChanged(handler),
+        onActivation: (handler) =>
+          native.listen<boolean>("synapse-foreground", handler),
+        listen: (event, handler) => native.listen(event, handler),
+      },
       (focused) => {
         feedback.setNativeFocus(focused);
         foreground(focused);
@@ -65,12 +73,46 @@ export default function App() {
   }, []);
   const [action, setAction] = useState<Action | null>(null),
     [noteSubject, setNoteSubject] = useState(""),
+    [compactCollapsed, setCompactCollapsed] = useState(true),
     [width, setWidth] = useState(window.innerWidth);
   useEffect(() => {
     const resize = () => setWidth(window.innerWidth);
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, []);
+  const [removed, setRemoved] = useState<RemovedSubject | null>(null);
+  useEffect(() => {
+    if (w.opening) setRemoved(null);
+  }, [w.opening]);
+  const [restoring, setRestoring] = useState(false);
+  function archiveChanged(next: Snapshot, entry?: RemovedSubject) {
+    w.setVault(next);
+    if (doc && (!next.notes.some((n) => n.id === doc.id) || !entry)) {
+      w.setDoc(null);
+      w.setText("");
+      w.setConflict(null);
+    }
+    setRemoved(entry ?? null);
+    w.setQuery("");
+    void study.refresh();
+  }
+  async function undo(entry: RemovedSubject) {
+    if (restoring || vault?.root !== entry.root) return;
+    setRestoring(true);
+    try {
+      await w.flushLocation();
+      archiveChanged(
+        await invoke<Snapshot>("restore_subject", {
+          vaultRoot: entry.root,
+          archiveId: entry.id,
+        }),
+      );
+    } catch (e) {
+      w.fail(e, true);
+    } finally {
+      setRestoring(false);
+    }
+  }
   const modal = preferencesOpen
     ? "preferences"
     : linkChoice
@@ -99,15 +141,21 @@ export default function App() {
   });
   function newNote(subject?: string) {
     w.guard("Create a note?", () => {
-      setNoteSubject(
+      if (!vault) return;
+      const org = vault.organization;
+      const network = org.location.neuron_id;
+      const destination =
         subject ??
-          vault?.organization.location.subject_id ??
-          vault?.organization.subjects.find(
-            (s) => s.neuron_id === vault.organization.location.neuron_id,
-          )?.id ??
-          vault?.organization.fallback_subject ??
-          "",
-      );
+        w.selected?.subject_id ??
+        org.location.subject_id ??
+        (network
+          ? org.subjects.find((s) => s.neuron_id === network)?.id
+          : org.fallback_subject);
+      if (!destination) {
+        setAction({ kind: "new-subject", id: network ?? undefined });
+        return;
+      }
+      setNoteSubject(destination);
       w.setCreate("");
       w.setCreateAtRoot(false);
     });
@@ -118,11 +166,31 @@ export default function App() {
       setAction(a);
     });
   }
-  const left = w.collapsed ? 88 : 312;
-  const editorWidth = Math.max(
-    320,
-    Math.min(studyOpen ? 560 : w.panelWidth, width - left - 180),
+  const notePath = (create ?? "").trim().replaceAll("\\", "/").toLowerCase();
+  const pathOwner =
+    w.createAtRoot &&
+    vault?.organization.subjects.find(
+      (s) => s.root && notePath.startsWith(s.root.toLowerCase() + "/"),
+    );
+  const destination = pathOwner ? pathOwner.id : noteSubject;
+  const targetSubject = vault?.organization.subjects.find(
+    (s) => s.id === destination,
   );
+  const targetNetwork = vault?.organization.neurons.find(
+    (n) => n.id === targetSubject?.neuron_id,
+  );
+  const compact = width < 700;
+  const sidebar = compact
+    ? { ...w, collapsed: compactCollapsed, setCollapsed: setCompactCollapsed }
+    : w;
+  const left = sidebar.collapsed ? 88 : width <= 1100 ? 272 : 312;
+  const maxEditorWidth = Math.max(
+    320,
+    width - left - (width <= 1100 ? 284 : 180),
+  );
+  const editorWidth = compact
+    ? width - 32
+    : Math.min(studyOpen ? 560 : w.panelWidth, maxEditorWidth);
   useLayoutEffect(
     () =>
       w.exploration.setPresentation(
@@ -159,161 +227,227 @@ export default function App() {
     <main
       ref={startupRoot}
       className="app"
+      data-workspace-ready={w.initialReady || undefined}
+      data-compact-reader={compact && (doc || studyOpen) ? "true" : undefined}
       data-motion={reduced ? "reduced" : "full"}
     >
-      {!w.initialReady ? (
-        <div className="startup-restoring" role="status">
-          Restoring your workspace…
-        </div>
-      ) : !vault ? (
-        <div className="welcome">
-          <Waypoints data-swarm="box" size={34} strokeWidth={1.5} />
-          <h1 data-swarm="text">Synapse</h1>
-          <button
-            className="primary"
-            data-swarm="box"
-            disabled={busy}
-            onClick={() => void w.chooseVault()}
-          >
-            {busy ? (
-              <LoaderCircle className="spin" size={18} />
-            ) : (
-              <FolderOpen size={18} />
-            )}
-            Open vault
-          </button>
-          <p>Choose a folder of Markdown notes</p>
-          <button data-swarm="box" onClick={() => setPreferencesOpen(true)}>
-            <Settings2 size={16} />
-            Preferences
-          </button>
-        </div>
-      ) : (
-        <>
-          <Graph
-            key={vault.root}
-            snapshot={vault}
-            exploration={w.exploration}
-            onNavigate={w.navigateGraph}
-            selected={doc?.id}
-            query={w.query}
-            left={left}
-            drawer={drawer}
-            editorWidth={editorWidth}
-            auxiliaryOpen={studyOpen}
-            onOpen={w.openNote}
-            onNewNote={() => newNote()}
-          />
-          <Sidebar
-            w={w}
-            onAction={showAction}
-            onNewNote={newNote}
-            onPreferences={() => setPreferencesOpen(true)}
-            onStudy={(view) =>
-              w.guard("Open study tools?", () => {
-                w.setReview(false);
-                if (studyOpen)
-                  window.dispatchEvent(
-                    new CustomEvent("synapse-study-screen", { detail: view }),
-                  );
-                else setStudyPanel({ origin: studyOrigin, view });
-              })
-            }
-            remindersReady={
-              study.view?.data.reminders.filter((r) => r.pending_due !== null)
-                .length ?? 0
-            }
-          />
-          {(studyOpen ||
-            (retained.current.doc &&
-              retained.current.vault?.root === vault.root)) && (
-            <div
-              ref={drawer}
-              inert={!doc && !studyOpen}
-              aria-hidden={!doc && !studyOpen}
-              className="editor-shell glass"
-              style={{ width: editorWidth }}
-            >
-              {!studyOpen && (
-                <div
-                  className="resize-handle"
-                  role="separator"
-                  tabIndex={0}
-                  aria-label="Resize editor"
-                  aria-orientation="vertical"
-                  aria-valuemin={320}
-                  aria-valuemax={Math.max(320, width - left - 250)}
-                  aria-valuenow={editorWidth}
-                  onKeyDown={(e) => {
-                    if (e.key === "ArrowLeft") {
-                      e.preventDefault();
-                      w.setPanelWidth(
-                        Math.min(width - left - 250, editorWidth + 24),
-                      );
-                    }
-                    if (e.key === "ArrowRight") {
-                      e.preventDefault();
-                      w.setPanelWidth(Math.max(320, editorWidth - 24));
-                    }
-                  }}
-                  onPointerDown={(e) =>
-                    e.currentTarget.setPointerCapture(e.pointerId)
-                  }
-                  onPointerMove={(e) => {
-                    if (e.currentTarget.hasPointerCapture(e.pointerId))
-                      w.setPanelWidth(
-                        Math.max(
-                          320,
-                          Math.min(width - left - 250, width - e.clientX - 16),
-                        ),
-                      );
-                  }}
-                />
-              )}
-              {studyOpen ? (
-                <StudyPanel
-                  key={studyOrigin}
-                  snapshot={vault}
-                  currentNote={doc?.id}
-                  initialView={studyPanel.view}
-                  view={study.view}
-                  loadError={study.error}
-                  onRefresh={study.refresh}
-                  onSnapshot={w.setVault}
-                  onOpen={(id) => {
-                    setStudyPanel(null);
-                    w.openNote(id);
-                  }}
-                  onClose={() => setStudyPanel(null)}
-                  onSettings={() => setPreferencesOpen(true)}
-                />
-              ) : (
-                <EditorPanel
-                  {...(doc ? w : retained.current)}
-                  panelWidth={editorWidth}
-                />
-              )}
-            </div>
+      {w.opening && (
+        <section
+          className="vault-opening"
+          aria-label="Open notes folder"
+          aria-live="polite"
+        >
+          <FolderOpen size={30} aria-hidden="true" />
+          <h1>{w.opening.issue ? "Couldn’t open folder" : "Opening notes…"}</h1>
+          <p className="opening-path" dir="auto">
+            {w.opening.path}
+          </p>
+          {w.opening.issue && (
+            <>
+              <p role="alert">{w.opening.issue}</p>
+              <div className="opening-actions">
+                <button className="primary" onClick={w.retryOpen}>
+                  Retry
+                </button>
+                <button onClick={() => void w.chooseVault()}>
+                  Choose another folder
+                </button>
+                <button onClick={w.cancelOpen}>
+                  {vault ? "Return to workspace" : "Back"}
+                </button>
+              </div>
+            </>
           )}
-          {(w.status.startsWith("Imported ") ||
-            w.status === "Subject exported") &&
-            !doc && (
+        </section>
+      )}
+      <div
+        className="workspace-contents"
+        inert={!!w.opening}
+        aria-hidden={w.opening ? true : undefined}
+      >
+        {!w.initialReady ? (
+          <div className="sr-only" role="status">
+            Opening notes…
+          </div>
+        ) : !vault ? (
+          <div className="welcome">
+            <BrandMark size={48} />
+            <h1 data-swarm="text">Synapse</h1>
+            <button
+              className="primary"
+              data-swarm="box"
+              disabled={busy}
+              onClick={() => void w.chooseVault()}
+            >
+              {busy ? (
+                <LoaderCircle className="spin" size={18} />
+              ) : (
+                <FolderOpen size={18} />
+              )}
+              Open notes folder
+            </button>
+            <button data-swarm="box" onClick={() => setPreferencesOpen(true)}>
+              <Settings2 size={16} />
+              Preferences
+            </button>
+          </div>
+        ) : (
+          <>
+            <Graph
+              key={vault.root}
+              snapshot={vault}
+              exploration={w.exploration}
+              onNavigate={w.navigateGraph}
+              selected={doc?.id}
+              query={w.query}
+              left={left}
+              drawer={drawer}
+              editorWidth={editorWidth}
+              auxiliaryOpen={studyOpen}
+              onOpen={w.openNote}
+              onLocation={w.selectLocation}
+              onNewNetwork={() => showAction({ kind: "new-neuron" })}
+              onArchives={() => showAction({ kind: "archives" })}
+              onNewNote={() =>
+                newNote(
+                  w.exploration.scope.kind === "subnetwork"
+                    ? w.exploration.scope.subject
+                    : undefined,
+                )
+              }
+              onNewSubject={(id) => showAction({ kind: "new-subject", id })}
+            />
+            <Sidebar
+              key={`sidebar:${vault.root}`}
+              w={sidebar}
+              onAction={showAction}
+              onNewNote={newNote}
+              onPreferences={() => setPreferencesOpen(true)}
+              onStudy={(view) =>
+                w.guard("Open study tools?", () => {
+                  w.setReview(false);
+                  if (studyOpen)
+                    window.dispatchEvent(
+                      new CustomEvent("synapse-study-screen", { detail: view }),
+                    );
+                  else setStudyPanel({ origin: studyOrigin, view });
+                })
+              }
+              remindersReady={
+                study.view?.data.reminders.filter((r) => r.pending_due !== null)
+                  .length ?? 0
+              }
+            />
+            {(studyOpen ||
+              (retained.current.doc &&
+                retained.current.vault?.root === vault.root)) && (
+              <div
+                ref={drawer}
+                inert={!doc && !studyOpen}
+                aria-hidden={!doc && !studyOpen}
+                className="editor-shell glass"
+                style={{ width: editorWidth }}
+              >
+                {!studyOpen && !compact && (
+                  <div
+                    className="resize-handle"
+                    role="separator"
+                    tabIndex={0}
+                    aria-label="Resize editor"
+                    aria-orientation="vertical"
+                    aria-valuemin={320}
+                    aria-valuemax={maxEditorWidth}
+                    aria-valuenow={editorWidth}
+                    onKeyDown={(e) => {
+                      if (e.key === "ArrowLeft") {
+                        e.preventDefault();
+                        w.setPanelWidth(
+                          Math.min(maxEditorWidth, editorWidth + 24),
+                        );
+                      }
+                      if (e.key === "ArrowRight") {
+                        e.preventDefault();
+                        w.setPanelWidth(Math.max(320, editorWidth - 24));
+                      }
+                    }}
+                    onPointerDown={(e) =>
+                      e.currentTarget.setPointerCapture(e.pointerId)
+                    }
+                    onPointerMove={(e) => {
+                      if (e.currentTarget.hasPointerCapture(e.pointerId))
+                        w.setPanelWidth(
+                          Math.max(
+                            320,
+                            Math.min(maxEditorWidth, width - e.clientX - 16),
+                          ),
+                        );
+                    }}
+                  />
+                )}
+                {studyOpen ? (
+                  <StudyPanel
+                    key={studyOrigin}
+                    snapshot={vault}
+                    currentNote={doc?.id}
+                    initialView={studyPanel.view}
+                    view={study.view}
+                    loadError={study.error}
+                    onRefresh={study.refresh}
+                    onSnapshot={w.setVault}
+                    onOpen={(id) => {
+                      setStudyPanel(null);
+                      w.openNote(id);
+                    }}
+                    onClose={() => setStudyPanel(null)}
+                    onSettings={() => setPreferencesOpen(true)}
+                  />
+                ) : (
+                  <EditorPanel
+                    {...(doc ? w : retained.current)}
+                    panelWidth={editorWidth}
+                  />
+                )}
+              </div>
+            )}
+            {removed?.root === vault.root && (
               <div className="completion-toast glass" role="status">
-                {w.status}
+                <span>{removed.name} archived</span>
                 <button
-                  aria-label="Dismiss status"
-                  onClick={() => w.setStatus("All changes saved")}
+                  disabled={restoring}
+                  onClick={() =>
+                    w.guard("Restore subject?", () => void undo(removed))
+                  }
+                >
+                  {restoring ? "Restoring…" : "Undo"}
+                </button>
+                <button
+                  aria-label="Dismiss archive notice"
+                  onClick={() => setRemoved(null)}
                 >
                   <X size={15} />
                 </button>
               </div>
             )}
-        </>
-      )}
+            {(w.status.startsWith("Imported ") ||
+              w.status === "Subject exported") &&
+              !doc && (
+                <div className="completion-toast glass" role="status">
+                  {w.status}
+                  <button
+                    aria-label="Dismiss status"
+                    onClick={() => w.setStatus("All changes saved")}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              )}
+          </>
+        )}
+      </div>
       {preferencesOpen && (
         <Preferences onClose={() => setPreferencesOpen(false)} />
       )}
-      {(w.error || !!vault?.warnings.length) && (
+      {!w.opening && (w.error || !!vault?.warnings.length) && (
         <div className="notification glass" role="alert">
           <AlertTriangle size={18} />
           <div className="selectable">
@@ -337,15 +471,30 @@ export default function App() {
           onClose={() => w.setReview(false)}
           onSource={w.openNote}
           onWiki={w.wiki}
+          onNewNote={(subject) => {
+            w.setReview(false);
+            newNote(subject);
+          }}
+          onRefresh={() => void w.refresh()}
         />
       )}
-      {action && vault && (
-        <OrganizationDialog
-          action={action}
-          w={w}
-          onClose={() => setAction(null)}
-        />
-      )}
+      {action &&
+        vault &&
+        (action.kind === "archives" || action.kind === "delete-subject" ? (
+          <SubjectArchive
+            key={action.id ?? "archives"}
+            subjectId={action.id}
+            w={w}
+            onClose={() => setAction(null)}
+            onChange={archiveChanged}
+          />
+        ) : (
+          <OrganizationDialog
+            action={{ ...action, kind: action.kind }}
+            w={w}
+            onClose={() => setAction(null)}
+          />
+        ))}
       {create !== null && vault && (
         <div className="overlay">
           <form
@@ -355,7 +504,7 @@ export default function App() {
             aria-label="New note"
             onSubmit={(e) => {
               e.preventDefault();
-              void w.createNote(noteSubject);
+              void w.createNote(destination);
             }}
           >
             <header>
@@ -369,12 +518,15 @@ export default function App() {
                 <X size={18} />
               </button>
             </header>
+            <p className="creation-destination">
+              Network <strong>{targetNetwork?.name}</strong>
+            </p>
             <label>
               Subject
               <select
                 aria-label="Note subject"
-                disabled={w.createAtRoot}
-                value={noteSubject}
+                disabled={!!pathOwner}
+                value={destination}
                 onChange={(e) => setNoteSubject(e.target.value)}
               >
                 {vault.organization.neurons.map((n) => (

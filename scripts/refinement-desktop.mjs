@@ -87,7 +87,7 @@ await page
   .getByRole("button", { name: "Close review", exact: true })
   .first()
   .click();
-await page.getByRole("button", { name: "All Neurons", exact: true }).click();
+await page.getByRole("button", { name: "Networks", exact: true }).click();
 await page.setViewportSize({ width: 900, height: 600 });
 await page.getByRole("button", { name: "Fit graph", exact: true }).click();
 await page.waitForTimeout(1200);

@@ -20,7 +20,7 @@ use tauri::{Manager, State};
 pub struct Inner {
     pub root: Option<PathBuf>,
     pub snapshot: Option<Snapshot>,
-    pub signature: String,
+
     watcher: Option<watcher::Guard>,
     import_plan: Option<packages::Plan>,
 }
@@ -37,8 +37,8 @@ pub(crate) fn root(inner: &Inner, expected: &str) -> Result<PathBuf> {
     Ok(p)
 }
 pub(crate) fn refresh(inner: &mut Inner, path: &std::path::Path) -> Result<Snapshot> {
-    let s = vault::scan(path)?;
-    inner.signature = serde_json::to_string(&s)?;
+    let mut s = vault::scan(path)?;
+    s.index_version = crate::index::version();
     inner.snapshot = Some(s.clone());
     Ok(s)
 }
@@ -85,7 +85,8 @@ pub async fn open_vault(
         if !path.is_dir() {
             return Err(Error::new("vault", "Choose a folder"));
         }
-        let snapshot = vault::scan(&path)?;
+        let mut snapshot = vault::scan(&path)?;
+        snapshot.index_version = crate::index::version();
         let watcher = watcher::start(&path, shared, app.clone())?;
         let config = app
             .path()
@@ -106,7 +107,6 @@ pub async fn open_vault(
         inner.watcher = Some(watcher);
         inner.root = Some(path);
         inner.import_plan = None;
-        inner.signature = serde_json::to_string(&snapshot)?;
         inner.snapshot = Some(snapshot.clone());
         Ok(snapshot)
     })
@@ -137,6 +137,41 @@ pub enum OrganizationAction {
         location: Location,
     },
 }
+impl OrganizationAction {
+    fn apply(&self, root: &std::path::Path, org: &mut organization::Organization) -> Result<()> {
+        match self {
+            Self::NewNeuron { name } => {
+                let id = org.new_neuron(root, name)?;
+                org.location = Location {
+                    neuron_id: Some(id),
+                    subject_id: None,
+                };
+            }
+            Self::NewSubject {
+                neuron_id,
+                name,
+                preset,
+                color,
+            } => {
+                let id = org.new_subject(root, neuron_id, name, *preset, color)?;
+                org.location = Location {
+                    neuron_id: Some(neuron_id.clone()),
+                    subject_id: Some(id),
+                };
+            }
+            Self::Rename { id, name } => org.rename(id, name)?,
+            Self::Assign {
+                subject_id,
+                neuron_id,
+            } => org.assign(subject_id, neuron_id)?,
+            Self::Select { location } => {
+                org.check_location(location)?;
+                org.location = location.clone();
+            }
+        }
+        Ok(())
+    }
+}
 #[tauri::command]
 pub async fn organize(
     app: tauri::AppHandle,
@@ -149,42 +184,70 @@ pub async fn organize(
     }
     work(&state, move |i| {
         let root = root(i, &vault_root)?;
-        let (mut org, rev) = organization::load(&root)?;
-        match action {
-            OrganizationAction::NewNeuron { name } => {
-                let id = org.new_neuron(&root, &name)?;
-                org.location = Location {
-                    neuron_id: Some(id),
-                    subject_id: None,
-                };
-            }
-            OrganizationAction::NewSubject {
-                neuron_id,
-                name,
-                preset,
-                color,
-            } => {
-                let id = org.new_subject(&root, &neuron_id, &name, preset, &color)?;
-                org.location = Location {
-                    neuron_id: Some(neuron_id),
-                    subject_id: Some(id),
-                };
-            }
-            OrganizationAction::Rename { id, name } => org.rename(&id, &name)?,
-            OrganizationAction::Assign {
-                subject_id,
-                neuron_id,
-            } => org.assign(&subject_id, &neuron_id)?,
-            OrganizationAction::Select { location } => {
-                org.check_location(&location)?;
-                org.location = location;
+        // Neither display names nor navigation change note membership, paths or links.
+        if matches!(
+            &action,
+            OrganizationAction::Rename { .. } | OrganizationAction::Select { .. }
+        ) {
+            if let Some(snapshot) = i.snapshot.as_mut() {
+                if let Some(revision) =
+                    organization::indexed_revision(&root, &snapshot.organization)?
+                {
+                    let mut updated = snapshot.organization.clone();
+                    action.apply(&root, &mut updated)?;
+                    if updated != snapshot.organization {
+                        organization::write_metadata(&root, &updated, Some(&revision))?;
+                        snapshot.organization = updated;
+                    }
+                    return Ok(snapshot.clone());
+                }
             }
         }
+        let (mut org, rev) = organization::load(&root)?;
+        action.apply(&root, &mut org)?;
         organization::save(&root, &org, Some(&rev))?;
         refresh(i, &root)
     })
     .await
 }
+/// Persist navigation independently of rendering. An ordinary switch returns no vault payload.
+#[tauri::command]
+pub async fn persist_location(
+    app: tauri::AppHandle,
+    state: State<'_, Backend>,
+    vault_root: String,
+    location: Location,
+) -> Result<()> {
+    use tauri::Emitter;
+    app.state::<crate::ai::AiState>().cancel(None);
+    work(&state, move |inner| {
+        let path = root(inner, &vault_root)?;
+        if let Some(snapshot) = &mut inner.snapshot {
+            if let Some(rev) = organization::indexed_revision(&path, &snapshot.organization)? {
+                snapshot.organization.check_location(&location)?;
+                if snapshot.organization.location != location {
+                    let mut updated = snapshot.organization.clone();
+                    updated.location = location;
+                    organization::write_metadata(&path, &updated, Some(&rev))?;
+                    snapshot.organization = updated;
+                }
+                return Ok(());
+            }
+        }
+        // Someone else edited organization.json. Refresh all memberships before accepting a location.
+        let (mut fresh, rev) = organization::load(&path)?;
+        let valid = fresh.check_location(&location);
+        if valid.is_ok() {
+            fresh.location = location;
+            organization::save(&path, &fresh, Some(&rev))?;
+        }
+        let snapshot = refresh(inner, &path)?;
+        let _ = app.emit("vault-changed", snapshot);
+        valid
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn create_note(
     state: State<'_, Backend>,
@@ -196,18 +259,36 @@ pub async fn create_note(
     work(&state, move |i| {
         let root = root(i, &vault_root)?;
         vault::contained(&root, path.trim(), true)?;
+        let (mut org, rev) = organization::load(&root)?;
+        let subject = org.subject(&subject_id)?.clone();
         if vault_relative.unwrap_or(false) {
+            let id = path.trim();
+            let destination = vault::contained(&root, id, true)?;
+            if destination.exists() { return Err(Error::new("conflict", "A note already exists at this path.")); }
             let title = path
                 .rsplit('/')
                 .next()
                 .unwrap_or(&path)
                 .trim_end_matches(".md");
-            vault::atomic_write(&root, path.trim(), &format!("# {title}\n\n"), None, true)?;
+            let content = format!("# {title}\n\n");
+            let note = notes::parse(id, &content)?;
+            let before = org.clone();
+            let mut assignment_revision = None;
+            if org.membership(&note).id != subject_id {
+                org.legacy_notes.insert(id.into(), subject_id.clone());
+                if org.membership(&note).id != subject_id {
+                    return Err(Error::new("subject", "This path belongs to another subject. Choose that subject or change the path."));
+                }
+                organization::save(&root, &org, Some(&rev))?;
+                assignment_revision = Some(notes::hash(&serde_json::to_string_pretty(&org)?));
+            }
+            if let Err(error) = vault::atomic_write(&root, id, &content, None, true) {
+                if let Some(updated) = assignment_revision { organization::save(&root, &before, Some(&updated))?; }
+                return Err(error);
+            }
             let doc = vault::read(&root, path.trim())?;
             return Ok((refresh(i, &root)?, doc));
         }
-        let (mut org, rev) = organization::load(&root)?;
-        let subject = org.subject(&subject_id)?.clone();
         let folder = if let Some(folder) = subject.root {
             folder
         } else {
@@ -331,9 +412,43 @@ pub async fn save_note(
     revision: Option<String>,
 ) -> Result<Snapshot> {
     work(&state, move |i| {
-        let root = root(i, &vault_root)?;
-        vault::atomic_write(&root, &id, &content, revision.as_deref(), true)?;
-        refresh(i, &root)
+        commit_note(i, &vault_root, &id, &content, revision.as_deref(), |_| {})?;
+        Ok(i.snapshot.as_ref().expect("active index").clone())
+    })
+    .await
+}
+
+fn commit_note(
+    inner: &mut Inner,
+    expected: &str,
+    id: &str,
+    content: &str,
+    revision: Option<&str>,
+    acknowledge: impl FnOnce(String),
+) -> Result<crate::index::NotePatch> {
+    let path = root(inner, expected)?;
+    let index = inner
+        .snapshot
+        .as_mut()
+        .ok_or_else(|| Error::new("vault", "Reopen the notes folder"))?;
+    vault::atomic_write(&path, id, content, revision, true)?;
+    acknowledge(notes::hash(content));
+    Ok(index.index_note(id, content))
+}
+
+#[tauri::command]
+pub async fn write_note(
+    state: State<'_, Backend>,
+    vault_root: String,
+    id: String,
+    content: String,
+    revision: Option<String>,
+    receipt: tauri::ipc::Channel<String>,
+) -> Result<crate::index::NotePatch> {
+    work(&state, move |i| {
+        commit_note(i, &vault_root, &id, &content, revision.as_deref(), |hash| {
+            let _ = receipt.send(hash);
+        })
     })
     .await
 }

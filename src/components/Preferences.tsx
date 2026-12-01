@@ -119,7 +119,7 @@ export default function Preferences({ onClose }: { onClose: () => void }) {
               Startup animation
             </label>
             <p>
-              A brief, silent cursor rebuild when Synapse first opens. Skipped
+              First link opens the workspace with a brief, silent reveal. Skipped
               with Reduced animations.
             </p>
             <label className="check-option">
@@ -172,7 +172,7 @@ export default function Preferences({ onClose }: { onClose: () => void }) {
                 value={previewRole}
                 onChange={(e) => setPreviewRole(e.target.value as SemanticRole)}
               >
-                <option value="subnetwork">Subnetwork · warm</option>
+                <option value="subnetwork">Subject · warm</option>
                 <option value="topic">Topic · clear</option>
                 <option value="concept">Concept · light</option>
               </select>

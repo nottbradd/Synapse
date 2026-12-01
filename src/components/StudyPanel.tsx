@@ -447,7 +447,7 @@ export default function StudyPanel({
     <aside
       className="study-panel"
       aria-label={
-        screen === "create" ? "Create study material" : "Study library"
+        screen === "create" ? "Create study materials" : "Study library"
       }
     >
       <header className="study-header">
@@ -457,7 +457,7 @@ export default function StudyPanel({
             : editingReminder
               ? "Edit reminder"
               : screen === "create"
-                ? "Create study material"
+                ? "Create study materials"
                 : "Study library"}
         </h2>
         <button aria-label="Close study drawer" onClick={close}>

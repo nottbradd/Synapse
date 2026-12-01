@@ -1,9 +1,14 @@
+import { consumeSidebarReveal } from "../interaction/sidebarScroll";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { createOverlay } from "./construction";
-import { SWARM, captionSource, snapshot, type Target } from "./geometry";
-import { graphPresentation, type GraphPresentation } from "./presentation";
-import { makePlan, type Plan } from "./plan";
+import {
+  FIRST_LINK_MS,
+  OPENING_FADE_MS,
+  openFirstLink,
+  type FirstLinkScene,
+} from "./firstLink";
+import { firstLinkScene } from "./presentation";
 import { observeLayout } from "./observe";
+const CLAIM_BUDGET_MS = 250;
 export interface StartupState {
   ready: boolean;
   reduced: boolean;
@@ -60,14 +65,9 @@ export class StartupController {
   private timer = 0;
   private cleanups: (() => void)[] = [];
   private stopLayout?: () => void;
-  private overlay?: ReturnType<typeof createOverlay>;
-  private targets: Target[] = [];
-  private graph?: GraphPresentation;
-  private plan?: Plan;
-  private hidden = new Map<
-    HTMLElement,
-    { attribute: string; previous: string | null }
-  >();
+  private opening?: ReturnType<typeof openFirstLink>;
+  private scene?: FirstLinkScene;
+  private duration = OPENING_FADE_MS;
   constructor(private claim = nativeClaim) {}
   get settled() {
     return this.done;
@@ -113,11 +113,14 @@ export class StartupController {
       "keydown",
       "touchstart",
       "wheel",
-      "scroll",
       "beforeinput",
       "compositionstart",
     ])
-      on(window, name, () => this.finish("interaction"));
+      on(window, name, () => this.finish("interaction", undefined, name));
+    on(window, "scroll", (event) => {
+      if (!consumeSidebarReveal(event.target))
+        this.finish("interaction", undefined, "scroll");
+    });
     on(document, "focusin", (e) => {
       if (e.target !== document.body && e.target !== root) this.finish("focus");
     });
@@ -144,13 +147,7 @@ export class StartupController {
     on(window, "synapse-decoration-suppressed", () =>
       this.finish("native-dialog"),
     );
-    on(root, "animationend", (e) => {
-      if (
-        (e as AnimationEvent).animationName === "swarm-gate-safety" &&
-        !this.overlay
-      )
-        this.finish("readiness-budget");
-    });
+    this.requestClaim();
     this.arm();
     return () => {
       if (this.started !== null) {
@@ -192,7 +189,7 @@ export class StartupController {
     }
     if (this.suspended) return;
     clearTimeout(this.timer);
-    const remaining = SWARM.prepare - (performance.now() - this.readyAt);
+    const remaining = CLAIM_BUDGET_MS - (performance.now() - this.readyAt);
     if (remaining <= 0) {
       this.finish("readiness-budget");
       return;
@@ -226,8 +223,7 @@ export class StartupController {
     }
   }
   private requestClaim() {
-    if (this.claiming || this.consumed || (!this.state.ready && !this.done))
-      return;
+    if (this.claiming || this.consumed) return;
     this.claiming = true;
     const revision = this.visibilityRevision;
     void this.claim()
@@ -268,6 +264,7 @@ export class StartupController {
       !this.suspended &&
       !document.hidden &&
       this.granted &&
+      (this.started === null || !!this.scene) &&
       !this.raf
     )
       this.raf = requestAnimationFrame(this.frame);
@@ -281,22 +278,6 @@ export class StartupController {
         active.matches("input,textarea,[contenteditable='true'],.cm-content"))
     );
   }
-  private conceal(element: HTMLElement, attribute = "data-swarm-hidden") {
-    this.hidden.set(element, {
-      attribute,
-      previous: element.getAttribute(attribute),
-    });
-    element.setAttribute(attribute, "true");
-  }
-  private reveal(element: HTMLElement) {
-    const own = this.hidden.get(element);
-    if (!own) return;
-    if (element.getAttribute(own.attribute) === "true") {
-      if (own.previous === null) element.removeAttribute(own.attribute);
-      else element.setAttribute(own.attribute, own.previous);
-    }
-    this.hidden.delete(element);
-  }
   private frame = (now: number) => {
     this.raf = 0;
     if (this.done || !this.root) return;
@@ -309,112 +290,58 @@ export class StartupController {
         this.finish("modal-or-editor");
         return;
       }
-      if (!this.overlay) {
-        if (this.readyAt === null || now - this.readyAt >= SWARM.prepare) {
-          this.finish("readiness-budget");
+      if (this.started === null) {
+        this.opening = openFirstLink(this.root);
+        if (!this.opening || this.readyAt === null) {
+          this.finish("workspace");
           return;
         }
-        if (document.fonts.status !== "loaded") {
-          this.wake();
-          return;
-        }
-        const graph = graphPresentation(this.root);
-        if (
-          !graph &&
-          this.root.querySelector(".graph-surface") &&
-          now - this.readyAt < 180
-        ) {
-          this.wake();
-          return;
-        }
-        this.graph = graph?.nodes.length ? graph : undefined;
-        this.targets = snapshot(this.root);
-        if (document.fonts.status !== "loaded") {
-          this.targets = [];
-          this.wake();
-          return;
-        }
-        this.plan = makePlan(this.targets, this.graph, innerWidth, innerHeight);
-        if (!this.targets.length && !this.graph) {
-          this.finish("empty");
-          return;
-        }
-        if (performance.now() - this.readyAt >= SWARM.prepare) {
-          this.finish("layout-budget");
-          return;
-        }
+        // A single read of the existing camera and layout. A missing graph or
+        // an unfinished worker simply gets the short fade on this same frame.
+        this.scene = firstLinkScene(this.root, this.opening.origin);
+        this.duration = this.scene ? FIRST_LINK_MS : OPENING_FADE_MS;
         this.started = performance.now();
+        const mode = this.scene ? "graph" : "fade";
+        this.root.dataset.firstLink = mode;
+        delete this.root.dataset.swarmGate;
         clearTimeout(this.timer);
         performance.mark("synapse.startup:start", {
           detail: {
-            targets: this.targets.length,
-            agents: this.plan.agents.length,
-            nodes: this.graph?.nodes.length ?? 0,
-            edges: this.graph?.edges.length ?? 0,
-            duration: this.plan.duration,
-            orbitEnd: this.plan.orbitEnd,
-            constructionEnd: this.plan.constructionEnd,
-            graphLabels: this.plan.tasks.filter(
-              (t) => t.kind === "text" && t.node !== undefined,
-            ).length,
+            mode,
+            duration: this.duration,
+            arms: this.scene?.arms.length ?? 0,
             preparation: this.started - this.readyAt,
           },
         });
-        for (const t of this.targets) {
-          this.conceal(
-            t.element,
-            t.kind === "surface"
-              ? "data-swarm-surface-hidden"
-              : "data-swarm-hidden",
-          );
-          for (const caption of t.captions)
-            if (caption.element !== t.element) this.conceal(caption.element);
-        }
-        if (this.graph) this.conceal(this.graph.element);
-        this.overlay = createOverlay(
-          this.targets,
-          this.graph,
-          this.plan,
-          (element) => this.reveal(element),
-          () => {
-            if (this.graph) this.reveal(this.graph.element);
-          },
-        );
-        delete this.root.dataset.swarmGate;
         this.stopLayout = observeLayout(
           this.root,
-          [
-            ...this.targets.map((t) => t.element),
-            ...(this.graph ? [this.graph.element] : []),
-          ],
+          [],
           (reason) => this.finish(reason),
+          false,
         );
+        if (!this.scene) {
+          this.opening.fade(() => this.finish("complete"));
+          // The transparent final keyframe already exposes live controls if a
+          // very large first draw delays delivery of the animation event.
+          this.timer = window.setTimeout(() => this.finish("deadline"), 1200);
+          return;
+        }
         this.timer = window.setTimeout(
           () => this.finish("deadline"),
-          Math.max(0, SWARM.deadline - (performance.now() - this.started)),
+          this.duration + 120,
         );
       }
-      if (this.graph && !this.graph.valid()) {
+      if (!this.scene) return;
+      if (!this.scene.valid()) {
         this.finish("graph-invalidated");
         return;
       }
-      if (
-        this.targets.some((t) =>
-          t.captions.some(
-            (c) =>
-              !c.element.isConnected || captionSource(c.element) !== c.source,
-          ),
-        )
-      ) {
-        this.finish("content-change");
-        return;
-      }
-      const elapsed = now - this.started!;
-      if (elapsed >= this.plan!.duration) {
+      const elapsed = Math.max(0, now - this.started);
+      if (elapsed >= this.duration) {
         this.finish("complete");
         return;
       }
-      this.overlay.draw(Math.max(0, elapsed));
+      this.opening!.draw(elapsed, this.scene);
       this.wake();
     } catch {
       this.finish("error");
@@ -435,23 +362,24 @@ export class StartupController {
       }
     });
   }
-  finish(reason: string, detachedRoot?: HTMLElement) {
+  finish(reason: string, detachedRoot?: HTMLElement, input?: string) {
     if (this.done) return;
     this.done = true;
     this.release();
-    for (const element of this.hidden.keys()) this.reveal(element);
     const root = this.root ?? detachedRoot;
     if (root) {
+      delete root.dataset.firstLink;
       delete root.dataset.swarmGate;
       root.dataset.swarmPresented = "true";
     }
-    this.overlay?.remove();
-    this.overlay = undefined;
-    this.targets = [];
-    this.plan = undefined;
-    this.graph = undefined;
+    this.opening?.remove();
+    this.opening = undefined;
+    this.scene = undefined;
     this.root = null;
-    performance.mark(`synapse.startup:finish:${reason}`);
+    performance.mark(
+      `synapse.startup:finish:${reason}`,
+      input ? { detail: { input } } : undefined,
+    );
     if (this.started !== null)
       performance.measure(
         "synapse.startup",

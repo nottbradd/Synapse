@@ -16,6 +16,7 @@ import { feedback } from "../interaction/events";
 import type { Workspace } from "../hooks/useWorkspace";
 type Props = Pick<
   Workspace,
+  | "takeCreatedFocus"
   | "vault"
   | "doc"
   | "setDoc"
@@ -40,6 +41,7 @@ type Props = Pick<
   | "navigateGraph"
 >;
 export default function EditorPanel({
+  takeCreatedFocus,
   vault,
   doc,
   setDoc,
@@ -173,6 +175,7 @@ export default function EditorPanel({
                 }
                 setConflict(null);
                 setError("");
+                setStatus("Updated from disk");
               }}
             >
               Use disk version
@@ -204,6 +207,7 @@ export default function EditorPanel({
         {mode !== "read" && (
           <Editor
             key={doc.id}
+            focusOnCreate={() => takeCreatedFocus(doc.id)}
             value={text}
             onChange={setText}
             notes={vault.notes}

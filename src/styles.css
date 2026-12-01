@@ -11,9 +11,10 @@
   --stone: #beb9b3;
   --frost: #fcfaf8;
   --canvas: var(--frost);
+  --workspace-backdrop: var(--mist) url("./assets/ambient-frost.png") center / cover no-repeat;
   --text: #26232a;
   --muted: #49444a;
-  --quiet: #59535a;
+  --quiet: #504a51;
   --accent: #713138;
   --accent-deep: #54262d;
   --accent-line: rgb(113 49 56 / 36%);
@@ -59,8 +60,8 @@ button {
   cursor: pointer;
   line-height: 1.35;
   transition:
-    background 0.12s,
-    color 0.12s;
+    background-color 180ms ease-out,
+    color 180ms ease-out;
 }
 button:hover {
   color: var(--text);
@@ -138,6 +139,19 @@ p {
 small {
   font-size: 12px;
 }
+.graph-heading { flex-wrap: wrap; right: var(--s4, 16px); align-content: start; }
+.graph-heading .scope-create, .graph-heading .scope-archives { pointer-events: auto; min-height: 32px; padding: 4px 10px; font-size: .81rem; }
+.graph-heading .scope-create { color: var(--accent); background: #fcfaf8eb; }
+.graph-heading .scope-archives { color: var(--text); }
+.creation-destination strong { color: var(--text); margin-inline-start: .4em; }
+.archive-dialog { max-height: calc(100dvh - 32px); overflow: auto; }
+.archive-contents details { margin-block: .4rem; }
+.archive-contents summary { cursor: pointer; padding-block: .25rem; }
+.archive-contents ul { max-height: 10rem; overflow: auto; padding-inline-start: 1.4rem; overflow-wrap: anywhere; }
+.archive-entries { padding: 0; overflow-y: auto; }
+.archive-entries li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-block: .55rem; }
+.archive-entries span { display: block; font-size: .85rem; }
+
 strong {
   font-weight: 600;
 }
@@ -167,24 +181,24 @@ summary {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
-.app {
+.app,
+#root:empty {
   height: 100dvh;
   width: 100%;
   overflow: hidden;
   position: relative;
   user-select: none;
-  background: var(--mist) url("./assets/ambient-frost.png") center / cover no-repeat;
+  background: var(--workspace-backdrop);
 }
 .glass {
   background: var(--material-solid);
   box-shadow:
-    inset 0 0 0 1px rgb(255 255 255 / 73%),
-    inset 0 1px 0 rgb(255 255 255 / 82%),
-    0 6px 22px rgb(50 42 43 / 9%);
+    inset 0 0 0 1px rgb(255 255 255 / 75%),
+    0 4px 16px rgb(50 42 43 / 8%);
   border-radius: var(--radius);
 }
 @supports (backdrop-filter: blur(1px)) {
-  .glass {
+  :is(.sidebar, .editor-shell, .graph-controls, .map-controls).glass {
     background: var(--material-tint);
     backdrop-filter: blur(var(--material-blur));
   }
@@ -234,8 +248,9 @@ pre {
   justify-content: center;
   gap: 24px;
 }
-.welcome > svg {
-  color: var(--accent);
+.brand-mark {
+  display: block;
+  flex: none;
 }
 .welcome h1 {
   font-size: 38px;
@@ -346,7 +361,7 @@ pre {
 }
 .tree-row .disclosure {
   padding: 8px 2px;
-  flex: 0 0 20px;
+  flex: 0 0 24px;
 }
 .row-name {
   justify-content: flex-start;
@@ -364,14 +379,15 @@ pre {
   color: var(--text);
 }
 .row-more {
-  padding: 7px 3px;
-  opacity: 0;
-  flex: 0 0 24px;
+  padding: 4px;
+  color: var(--quiet);
+  min-height: 28px;
+  flex: 0 0 30px;
 }
 .tree-row:hover .row-more,
 .tree-row:focus-within .row-more,
 .row-more[aria-expanded="true"] {
-  opacity: 1;
+  color: var(--accent);
 }
 .selected {
   background: var(--selected);
@@ -475,12 +491,20 @@ pre {
   z-index: 7;
 }
 .context-menu {
-  position: absolute;
+  position: fixed;
   z-index: 8;
   width: 206px;
   padding: 6px;
   display: flex;
   flex-direction: column;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  animation: menu-in 180ms ease-out;
+}
+@keyframes menu-in {
+  from { opacity: 0; transform: scale(.98); }
+  to { opacity: 1; transform: scale(1); }
 }
 .context-menu > button {
   justify-content: flex-start;
@@ -571,13 +595,6 @@ pre {
   .graph-heading > span {
     display: none;
   }
-  .graph-controls {
-    padding: 4px;
-    gap: 0;
-  }
-  .graph-controls > button {
-    padding: 6px;
-  }
 }
 .graph-controls {
   position: absolute;
@@ -623,6 +640,9 @@ pre {
   bottom: 16px;
   z-index: 3;
   container-type: inline-size;
+}
+.editor-shell[aria-hidden="true"][data-fully-closed] {
+  visibility: hidden;
 }
 .editor-panel {
   height: 100%;
@@ -973,6 +993,7 @@ pre {
   margin-bottom: 16px;
 }
 .dialog > label,
+.dialog .name-field,
 .form-pair > label {
   display: flex;
   flex-direction: column;
@@ -981,6 +1002,9 @@ pre {
   font-size: 13px;
   color: var(--muted);
 }
+.dialog .name-field input { width: 100%; }
+.dialog .name-field input[aria-invalid="true"] { border-color: var(--accent); }
+.dialog .name-field .form-error { margin: 0; color: var(--accent-deep); }
 .dialog > p,
 .dialog details p {
   font-size: 13px;
@@ -1087,6 +1111,7 @@ pre {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
   gap: 24px;
   color: var(--muted);
   font-size: 13px;
@@ -1107,8 +1132,7 @@ pre {
   min-height: 160px;
 }
 .answer {
-  border-top: 1px solid var(--edge);
-  padding-top: 24px;
+  padding-top: var(--space);
   margin-top: 24px;
 }
 .source-link {
@@ -1419,9 +1443,6 @@ h3 {
   gap: 8px;
   align-items: center;
 }
-.button-row button {
-  border: 1px solid var(--edge);
-}
 .button-row button[aria-pressed="true"] {
   background: var(--selected);
   border-color: var(--accent-line);
@@ -1458,7 +1479,6 @@ h3 {
   display: flex;
   margin: 0 28px;
   gap: 26px;
-  border-bottom: 1px solid var(--edge);
   flex-shrink: 0;
 }
 .study-tabs button {
@@ -1554,8 +1574,7 @@ h3 {
 }
 .manual-study {
   margin: 20px 0;
-  border: 1px solid var(--edge);
-  padding: 10px 14px;
+  padding: var(--space) 0;
 }
 .inline-button {
   padding: 0 2px;
@@ -1794,8 +1813,7 @@ h3 {
   display: flex;
   flex-direction: column;
   gap: 20px;
-  padding-bottom: 28px;
-  border-bottom: 1px solid var(--edge);
+  padding-bottom: var(--space);
 }
 .settings-group p {
   color: var(--muted);
@@ -1870,8 +1888,25 @@ h3 {
   }
 }
 /* Hosted status stays within the existing study/settings rhythm. */
+@media (max-height: 500px) {
+  .sidebar { overflow-y: auto; }
+  .sidebar > * { flex-shrink: 0; }
+  .sidebar .hierarchy { min-height: 90px; }
+  .overlay { padding: 8px; }
+  .dialog, .review-dialog, .study-dialog { max-height: calc(100dvh - 16px); }
+}
 .hosted-details {
   margin-block: 12px;
+}
+
+@media (max-width: 1100px) {
+  .graph-controls { padding: 4px; gap: 0; }
+  .graph-controls > button { padding: 6px; }
+}
+/* At high interface zoom, the reading surface occupies its own view. */
+.app[data-compact-reader] .editor-shell { z-index: 5; }
+.app[data-compact-reader] :is(.sidebar, .graph-heading, .graph-controls, .map-heading, .map-controls, .map-legend, .map-explore, .graph-empty) {
+  visibility: hidden;
 }
 .hosted-details summary {
   cursor: pointer;
@@ -1883,4 +1918,26 @@ h3 {
 .hosted-allowance {
   margin-block: 12px;
   font-size: 12px;
+}
+.workspace-contents { display: contents; }
+.vault-opening {
+  position: absolute;
+  z-index: 90;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  text-align: center;
+  gap: 12px;
+  padding: 24px;
+  background: var(--material-solid);
+  color: var(--text);
+}
+.vault-opening h1, .vault-opening p { margin: 0; }
+.opening-path { max-width: 100%; overflow-wrap: anywhere; color: var(--quiet); }
+.opening-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+.dense-note-rows {
+  max-block-size: clamp(64px, 14vh, 132px);
+  overflow-y: auto;
+  scrollbar-width: thin;
 }

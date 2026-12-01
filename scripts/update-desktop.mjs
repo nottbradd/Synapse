@@ -50,7 +50,7 @@ const invoke = (command, args = {}) =>
 let s = await invoke("open_vault", { path: root });
 await page.reload();
 await expect(page.locator(".note-row")).toHaveCount(6);
-await page.getByRole("button", { name: "New Neuron", exact: true }).click();
+await page.getByRole("button", { name: "New network", exact: true }).click();
 await page
   .getByRole("dialog")
   .getByLabel("Name", { exact: true })
@@ -173,7 +173,7 @@ await page.getByRole("button", { name: "Import subject", exact: true }).click();
 await page.screenshot({ path: path.resolve(".local/update-import.png") });
 await page.keyboard.press("Escape");
 await expect(page.getByRole("dialog")).toHaveCount(0);
-await page.getByRole("button", { name: "All Neurons", exact: true }).click();
+await page.getByRole("button", { name: "Networks", exact: true }).click();
 await page.getByRole("button", { name: "Fit graph", exact: true }).click();
 await page.waitForTimeout(500);
 await page.setViewportSize({ width: 900, height: 600 });

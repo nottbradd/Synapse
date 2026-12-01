@@ -33,10 +33,31 @@ jobs:
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: npm run tauri build
-      - name: Check fresh and upgraded Windows shortcuts
-        shell: pwsh
-        run: ./scripts/windows-shortcut-smoke.ps1 -Installer (Get-Item src-tauri/target/release/bundle/nsis/*-setup.exe).FullName
       - uses: actions/upload-artifact@v4
         with:
           name: Synapse-Windows
           path: src-tauri/target/release/bundle/nsis/*-setup.exe
+  install:
+    name: Installed Windows app
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: Synapse-Windows
+          path: ${{ runner.temp }}/synapse-package
+      - name: Prepare the Windows desktop and verify the prior release
+        shell: pwsh
+        run: ./scripts/windows-runner-desktop.ps1
+      - name: Check Windows shortcuts and installed workspace flows
+        shell: pwsh
+        run: |
+          $previous = Join-Path $env:RUNNER_TEMP 'Synapse_1.0.0_x64-setup.exe'
+          $installer = Get-Item (Join-Path $env:RUNNER_TEMP 'synapse-package/*-setup.exe')
+          ./scripts/windows-shortcut-smoke.ps1 -Installer $installer.FullName -PreviousInstaller $previous

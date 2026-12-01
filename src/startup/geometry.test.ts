@@ -1,21 +1,48 @@
 import { expect, it } from "vitest";
-import { curve, graphemes, SWARM } from "./geometry";
+import { selectFirstLink, type LinkPoint } from "./firstLink";
+import { connection } from "../interaction/connections";
 import {
   decodePreferences,
   DEFAULT_PREFERENCES,
 } from "../interaction/preferences";
-it("keeps combining marks and multi-codepoint emoji together", () => {
-  expect(graphemes("A👩🏽‍💻é🇦🇺")).toEqual(["A", "👩🏽‍💻", "é", "🇦🇺"]);
+function point(id: string, x: number, y: number): LinkPoint {
+  return { id, x, y, radius: 5, color: "#615C63" };
+}
+const hub = point("hub", 100, 105),
+  left = point("left", 30, 36),
+  right = point("right", 180, 50);
+const visible = new Map([hub, left, right].map((p) => [p.id, p]));
+const select = (links: [string, string][]) =>
+  selectFirstLink(
+    hub,
+    visible,
+    links,
+    (a, b) => connection(a, b, a.id, b.id),
+    () => true,
+  );
+it("unfolds only into the visible point's own neighbors, in screen order", () => {
+  const scene = select([
+    ["right", "hub"],
+    ["missing", "hub"],
+    ["hub", "left"],
+    ["left", "hub"],
+  ])!;
+  expect(scene.point).toBe(hub);
+  expect(scene.arms.map((a) => a.point)).toEqual([left, right]);
+  for (const arm of scene.arms) {
+    expect(arm.path.a).toBe(hub);
+    expect(arm.path.d).toBe(arm.point);
+  }
 });
-it("settles exactly and stays independent of frame rate", () => {
-  const a = { x: 20, y: 30 },
-    b = { x: 500, y: 600 };
-  expect(curve(a, b, 0)).toEqual(a);
-  expect(curve(a, b, 1).x).toBeCloseTo(b.x);
-  expect(curve(a, b, 1).y).toBeCloseTo(b.y);
-  expect(curve(a, b, 800 / 1000)).toEqual(curve(a, b, 48 / 60));
-  expect(SWARM.end).toBeLessThan(SWARM.deadline);
-  expect(SWARM.targets).toBeLessThanOrEqual(SWARM.hardCap);
+it("keeps one genuine arm and fades when there is no usable edge", () => {
+  expect(select([["hub", "right"]])?.arms.map((a) => a.point)).toEqual([right]);
+  expect(
+    select([
+      ["hub", "hub"],
+      ["missing", "hub"],
+    ]),
+  ).toBeUndefined();
+  expect(select([])).toBeUndefined();
 });
 it("defaults new profiles to 70% while retaining every saved low/zero/owner volume", () => {
   expect(DEFAULT_PREFERENCES.volume).toBe(0.7);

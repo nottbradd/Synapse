@@ -1,9 +1,14 @@
 import type { Snapshot } from "../types";
 
-export function allNotesData(snapshot: Snapshot) {
-  const notes = [...snapshot.notes].sort((a, b) =>
-    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
-  );
+export function allNotesData(
+  snapshot: Pick<Snapshot, "notes" | "edges" | "organization">,
+  subjectId?: string,
+) {
+  const notes = (
+    subjectId
+      ? snapshot.notes.filter((n) => n.subject_id === subjectId)
+      : [...snapshot.notes]
+  ).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const index = new Map(notes.map((n, i) => [n.id, i]));
   const count = notes.length;
   const pairs = new Set<number>();

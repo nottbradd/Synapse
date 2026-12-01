@@ -1,20 +1,44 @@
 // Browser fixtures mount the production Graph/GraphScene and both controllers.
 // Native process claims, Alt-Tab and installed recordings are checked separately.
 import { chromium } from "@playwright/test";
-import { createServer } from "vite";
+import { build, preview } from "vite";
+import path from "node:path";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 const { version } = JSON.parse(await readFile("package.json", "utf8"));
-const out = `.local/swarm-${version}`;
+// Exercise the exact same static opening that the packaged WebView paints.
+const shell = await readFile("index.html", "utf8");
+const opening = shell.slice(
+  shell.indexOf('<div class="first-link-opening"'),
+  shell.indexOf('<script type="module" src="/src/main.tsx"'),
+);
+const out = `.local/first-link-${version}`;
 await mkdir(out, { recursive: true });
-const server = await createServer({
-  server: { host: "127.0.0.1", port: 1431, strictPort: true },
+const outDir = path.resolve(out, "fixture");
+await build({
+  logLevel: "error",
+  define: { "process.env.NODE_ENV": JSON.stringify("production") },
+  build: {
+    outDir,
+    lib: {
+      entry: path.resolve("scripts/startup-fixture.tsx"),
+      formats: ["es"],
+      fileName: () => "fixture.js",
+      cssFileName: "fixture",
+    },
+  },
 });
-await server.listen();
+const server = await preview({
+  logLevel: "error",
+  build: { outDir },
+  preview: { host: "127.0.0.1", port: 0 },
+});
+const origin = server.resolvedUrls.local[0];
 const browser = await chromium.launch({ channel: "msedge", headless: true });
 const results = [];
 const startupCases = [
   "full",
+  "saved-frame",
   "welcome",
   "collapsed",
   "small",
@@ -29,9 +53,9 @@ const startupCases = [
   "system-full",
   "disabled",
   "slow-restore",
+  "pending-layout",
   "slow-fonts",
   "late-claim",
-  "late-attach",
   "pointer",
   "keyboard",
   "touch",
@@ -51,6 +75,7 @@ const startupCases = [
   "hidden-dom-focus",
   "hidden-stale-claim",
   "hidden-native-show",
+  "hidden-map-ready",
   "hidden-show-unfocused",
   "once",
   "storage-failure",
@@ -60,6 +85,7 @@ const startupCases = [
 const returnCases = [
   "return",
   "return-bounce",
+  "return-native-focus-flutter",
   "return-chatter",
   "return-cooldown",
   "return-dialog",
@@ -94,23 +120,25 @@ try {
     });
     const page = await context.newPage(),
       errors = [];
-    page.on("pageerror", (e) => errors.push(e.message));
+    page.setDefaultTimeout(7000);
+    page.on("pageerror", (e) => {
+      errors.push(e.message);
+      console.error(name, e.message);
+    });
     await page.route("**/swarm-check", (r) =>
       r.fulfill({
         contentType: "text/html",
-        body: `<!doctype html><html><head><script type="module">import RefreshRuntime from '/@react-refresh';RefreshRuntime.injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>t=>t;window.__vite_plugin_react_preamble_installed__=true;</script></head><body></body></html>`,
+        body: `<!doctype html><html><head><link rel="stylesheet" href="/fixture.css"></head><body>${opening}</body></html>`,
       }),
     );
-    await page.goto("http://127.0.0.1:1431/swarm-check");
+    await page.goto(new URL("swarm-check", origin).href);
     await page.evaluate(
       async ({ name, returning }) => {
-        const { StartupController } =
-          await import("/src/startup/controller.ts");
+        const { Controller: StartupController } = await import("/fixture.js");
         const { preferences, resolveReducedMotion } =
-          await import("/src/interaction/preferences.ts");
-        const { mountWorkspace } = await import("/scripts/startup-fixture.tsx");
-        const { graphPresentation } =
-          await import("/src/startup/presentation.ts");
+          await import("/fixture.js");
+        const { mountWorkspace } = await import("/fixture.js");
+        const { graphPresentation } = await import("/fixture.js");
         await document.fonts.ready;
         // Normal-motion cases require ready fonts. Explicitly load the faces
         // before the ready workspace is mounted; fonts.ready alone does not
@@ -147,6 +175,12 @@ try {
             configurable: true,
             get: () => (q.fontsReady ? "loaded" : "loading"),
           });
+        if (name === "pending-layout") {
+          const post = Worker.prototype.postMessage;
+          Worker.prototype.postMessage = function (...args) {
+            setTimeout(() => post.apply(this, args), 400);
+          };
+        }
         if (name === "storage-failure")
           Object.defineProperty(window, "sessionStorage", {
             get() {
@@ -157,7 +191,11 @@ try {
           const original = Element.prototype.setAttribute;
           let hits = 0;
           Element.prototype.setAttribute = function (k, v) {
-            if (k === "data-swarm-hidden" && ++hits === 2)
+            if (
+              this.closest?.(".first-link-mark") &&
+              k === "transform" &&
+              ++hits === 2
+            )
               throw Error("Induced failure");
             return original.call(this, k, v);
           };
@@ -194,13 +232,30 @@ try {
         };
         q.fixture = mountWorkspace(q.controller, q.state, {
           strict: name === "strict",
+          savedFrame: name === "saved-frame",
           collapsed: name === "collapsed",
           welcome: name === "welcome",
           empty: name === "empty" || name === "return-empty",
           drawer: name === "drawer" || name === "return-editor",
           dense: name === "dense",
+          allNotes: ["pending-layout", "hidden-map-ready"].includes(name),
         });
         q.graph = () => graphPresentation(document.querySelector("main"));
+        if (
+          ["full", "saved-frame", "slow-restore", "hidden-map-ready"].includes(
+            name,
+          )
+        ) {
+          const observer = new PerformanceObserver((list) => {
+            if (list.getEntriesByName("synapse.startup:start").length) {
+              q.geometryBefore = JSON.stringify(
+                q.fixture.exploration.capture(),
+              );
+              observer.disconnect();
+            }
+          });
+          observer.observe({ type: "mark", buffered: true });
+        }
         const action = (e) => {
           if (e.target.closest?.("#first")) {
             q.action++;
@@ -215,12 +270,13 @@ try {
         document.addEventListener("keydown", action);
         const sample = () => {
           const el = document.querySelector(".brand,.welcome h1");
-          if (el)
+          if (el && !returning)
             q.samples.push({
               at: performance.now(),
-              opacity: getComputedStyle(el).opacity,
+              opacity: getComputedStyle(el.closest(".sidebar,.welcome"))
+                .opacity,
               phase: document.querySelector("main").dataset.swarmGate ?? "live",
-              overlay: !!document.querySelector(".swarm-startup"),
+              overlay: !!document.querySelector("[data-first-link]"),
             });
           if (!q.controller.settled)
             q.sampleFrame = requestAnimationFrame(sample);
@@ -234,12 +290,12 @@ try {
       assert.equal(await page.locator(".swarm-overlay").count(), 0);
       assert.equal(
         await page.locator("[role=status]").textContent(),
-        "Restoring your workspace…",
+        "Opening notes…",
       );
       await page.evaluate(() => window.qa.fixture.ready());
     }
     if (name.startsWith("hidden-")) {
-      await page.waitForTimeout(5050);
+      await page.waitForTimeout(500);
       assert.equal(await page.locator(".swarm-overlay").count(), 0);
       assert.equal(await page.evaluate(() => window.qa.claims), 0);
       await page.evaluate((name) => {
@@ -265,7 +321,7 @@ try {
       );
       await page.waitForTimeout(500);
       await page.evaluate(async (name) => {
-        const { ReturnController } = await import("/src/startup/return.ts"),
+        const { ReturnController } = await import("/fixture.js"),
           q = window.qa;
         q.returns = new ReturnController(() => q.controller.settled, true);
         q.returns.attach(document.querySelector("main"));
@@ -294,8 +350,7 @@ try {
       else {
         if (name.startsWith("return-dialog"))
           await page.evaluate(async (name) => {
-            const { withNativeDialog } =
-              await import("/src/startup/suppression.ts");
+            const { withNativeDialog } = await import("/fixture.js");
             window.qa.dialog = withNativeDialog(
               () =>
                 new Promise((resolve, reject) => {
@@ -318,6 +373,13 @@ try {
           document.dispatchEvent(new Event("visibilitychange"));
           window.qa.returns.foreground(true);
         });
+        if (name === "return-native-focus-flutter") {
+          await page.evaluate(() => {
+            window.dispatchEvent(new Event("blur"));
+            window.qa.returns.foreground(false);
+            window.qa.returns.foreground(true);
+          });
+        }
         const suppressed = [
           "return-bounce",
           "return-dialog",
@@ -447,299 +509,202 @@ try {
         "reduced",
         "system-reduced",
         "disabled",
-        "slow-fonts",
         "late-claim",
-        "late-attach",
         "hidden-show-unfocused",
-        "error",
       ].includes(name);
-      if (name === "late-attach")
-        await page.evaluate(() => {
-          window.qa.controller.finish("test-preparation");
-          window.qa.controller.attach(document.querySelector("main"), false);
-        });
-      let plan, graphBefore;
       if (!skip) {
-        await page
-          .waitForSelector(".swarm-startup", {
-            state: "attached",
-            timeout: 6000,
-          })
-          .catch(async (e) => {
-            console.log(
-              await page.evaluate(() => ({
-                marks: performance
-                  .getEntriesByType("mark")
-                  .map((x) => ({ name: x.name, detail: x.detail })),
-                controller: {
-                  done: window.qa.controller.done,
-                  ready: window.qa.controller.readyAt,
-                  started: window.qa.controller.started,
-                },
-                graph: !!window.qa.graph(),
-                errors: [],
-              })),
-            );
-            throw e;
-          });
-        ({ plan, graphBefore } = await page.evaluate(() => ({
-          plan: window.qa.controller.plan,
-          graphBefore: window.qa
-            .graph()
-            ?.nodes.map((n) => ({ id: n.id, x: n.x, y: n.y })),
-        })));
-        assert.ok(plan.agents.length <= 14 && plan.tasks.length <= 64);
-        for (const task of plan.tasks)
-          for (const d of task.dependencies)
-            assert.ok(task.work >= plan.tasks.find((t) => t.id === d).end);
-        assert.equal(
-          await page
-            .locator(
-              ".swarm-startup [tabindex],.swarm-startup button,.swarm-startup input",
-            )
-            .count(),
-          0,
+        await page.waitForFunction(
+          () =>
+            performance.getEntriesByName("synapse.startup:start").length > 0 ||
+            window.qa.controller.settled,
         );
-        assert.equal(
-          await page.locator(".swarm-startup").getAttribute("aria-hidden"),
-          "true",
-        );
-        assert.equal(
-          await page
-            .locator(".swarm-startup")
-            .evaluate((e) => getComputedStyle(e).pointerEvents),
-          "none",
-        );
-        if (name === "full") {
-          assert.equal(plan.agents.length, 14);
-          assert.equal(plan.orbitEnd, 900);
-          assert.equal(plan.constructionEnd, 4060);
-          assert.equal(plan.duration, 4460);
-          const names = await page.locator(".swarm-name").allTextContents();
-          assert.equal(new Set(names).size, 14);
-          for (const name of ["Ohm", "Volta", "Hertz", "Joule"])
-            assert.ok(names.includes(name));
-          assert.equal(new Set(plan.agents.map((a) => a.radius)).size, 14);
-          assert.ok(
-            plan.agents.some((a) => a.speed < 0) &&
-              plan.agents.some((a) => a.speed > 0),
-          );
-          for (const a of plan.agents) {
-            const own = plan.tasks.filter((t) => t.agent === a.id);
-            const first = own[0],
-              angle = a.angle + (a.speed * first.start) / 1000;
-            assert.ok(first.start >= plan.orbitEnd);
-            assert.ok(
-              Math.hypot(
-                first.from.x - plan.centre.x - a.radius * Math.cos(angle),
-                first.from.y - plan.centre.y - 0.6 * a.radius * Math.sin(angle),
-              ) < 0.001,
-            );
-            assert.equal(a.departure, own.at(-1).end);
-            assert.ok(Math.abs(a.gone - a.departure - 160) < 0.001);
-          }
-          for (const kind of [
-            "guide",
-            "box",
-            "text",
-            "duplicate",
-            "node",
-            "connection",
-          ])
-            assert.ok(plan.tasks.some((t) => t.kind === kind));
-          const graphLabels = plan.tasks.filter(
-            (t) => t.kind === "text" && t.node !== undefined,
-          );
-          assert.ok(graphLabels.length >= 3);
-          for (const t of graphLabels) {
-            assert.ok(t.dependencies.includes(`node-${t.node}`));
-            assert.equal(t.typing.length, t.run.text.length);
-            assert.ok(
-              t.typing.every(
-                (time, i) => time > 0 && (i === 0 || time > t.typing[i - 1]),
-              ),
-            );
-          }
-          assert.ok(
-            plan.tasks.some(
-              (t) => t.id.startsWith("caption-") && t.typing.length > 2,
+        assert.ok(
+          await page.evaluate(
+            () => performance.getEntriesByName("synapse.startup:start").length,
+          ),
+          JSON.stringify(
+            await page.evaluate(() =>
+              performance.getEntriesByType("mark").map((m) => m.name),
             ),
-          );
-          assert.ok(
-            new Set(plan.tasks.map((t) => Math.round(t.end - t.work))).size > 8,
-          );
-          assert.ok(
-            Math.max(...plan.agents.map((a) => a.gone)) -
-              Math.min(...plan.agents.map((a) => a.gone)) >
-              400,
-          );
-          await page.waitForTimeout(600);
-          await page.screenshot({ path: `${out}/startup.png` });
-        }
+          ),
+        );
         if (name === "pointer")
           await page.locator("#first").click({ force: true });
         if (name === "keyboard")
           await page
             .locator("#first")
             .dispatchEvent("keydown", { key: "Enter" });
-        if (name === "touch")
-          await page.evaluate(() =>
-            window.dispatchEvent(new Event("touchstart")),
+        if (["touch", "wheel", "scroll", "composition"].includes(name))
+          await page.evaluate(
+            (n) => window.dispatchEvent(new Event(n)),
+            {
+              touch: "touchstart",
+              wheel: "wheel",
+              scroll: "scroll",
+              composition: "compositionstart",
+            }[name],
           );
-        if (name === "wheel") await page.mouse.wheel(0, 30);
-        if (name === "scroll")
-          await page.evaluate(() => window.dispatchEvent(new Event("scroll")));
-        if (name === "composition")
-          await page.evaluate(() =>
-            window.dispatchEvent(new Event("compositionstart")),
-          );
-        if (name === "focus") await page.locator("input").first().focus();
+        if (name === "focus") await page.locator("#first").focus();
+        if (name === "background")
+          await page.evaluate(() => window.qa.controller.foreground(false));
         if (name === "resize")
-          await page.setViewportSize({ width: 1360, height: 900 });
+          await page.setViewportSize({ width: 1200, height: 800 });
         if (name === "dpr") {
-          const cdp = await context.newCDPSession(page);
-          await cdp.send("Emulation.setDeviceMetricsOverride", {
+          const session = await context.newCDPSession(page);
+          await session.send("Emulation.setDeviceMetricsOverride", {
             width: 1440,
             height: 900,
-            deviceScaleFactor: 1.5,
+            deviceScaleFactor: 2,
             mobile: false,
           });
+          await page.waitForFunction(() => devicePixelRatio === 2);
+          await session.detach();
         }
-        if (name === "late-fonts")
+        if (name === "modal")
           await page.evaluate(() =>
-            document.fonts.dispatchEvent(new Event("loading")),
+            window.qa.controller.update({ ...window.qa.state, blocked: true }),
           );
         if (name === "layout")
-          await page.evaluate(
-            () => (document.querySelector("#first").style.height = "100px"),
-          );
-        if (name === "modal")
           await page.evaluate(() => {
-            const d = document.createElement("div");
-            d.setAttribute("aria-modal", "true");
-            document.querySelector("main").append(d);
+            document.querySelector("main").style.height = "70vh";
           });
         if (name === "unmount")
           await page.evaluate(() => window.qa.fixture.unmount());
-        if (name === "background")
-          await page.evaluate(() => window.qa.controller.foreground(false));
-        if (name === "css-fallback") {
-          await page.evaluate(() => window.qa.controller.release());
-          await page.waitForTimeout(3950);
-          assert.equal(
-            await page
-              .locator("#first")
-              .evaluate((e) => getComputedStyle(e).opacity),
-            "0",
-            "The former 3.8s watchdog must not reveal a running v3 intro",
+        if (name === "late-fonts")
+          await page.evaluate(() =>
+            document.fonts.dispatchEvent(new Event("loadingdone")),
           );
-          await page.waitForTimeout(1150);
+        if (name === "css-fallback") {
+          await page.evaluate(() => {
+            const c = window.qa.controller;
+            cancelAnimationFrame(c.raf);
+            clearTimeout(c.timer);
+          });
+          await page.waitForTimeout(1050);
           assert.equal(
             await page
-              .locator("#first")
-              .evaluate((e) => getComputedStyle(e).opacity),
+              .locator(".sidebar")
+              .evaluate((el) => getComputedStyle(el).opacity),
             "1",
           );
           assert.equal(
             await page
-              .locator(".swarm-overlay")
-              .evaluate((e) => getComputedStyle(e).visibility),
+              .locator(".first-link-opening")
+              .evaluate((el) => getComputedStyle(el).visibility),
             "hidden",
           );
-          await page.evaluate(() =>
-            window.qa.controller.finish("css-recovery"),
-          );
+          await page.evaluate(() => window.qa.controller.finish("recovery"));
         }
       }
-      await page.waitForFunction(
-        () => window.qa.controller.settled,
-        {},
-        { timeout: 6000 },
-      );
+      await page.waitForFunction(() => window.qa.controller.settled);
       const result = await page.evaluate(() => {
-        const q = window.qa;
+        const q = window.qa,
+          starts = performance.getEntriesByName("synapse.startup:start");
         return {
           name: q.name,
-          marks: performance
+          starts: starts.length,
+          details: starts[0]?.detail,
+          fadeMs: performance.getEntriesByName(
+            "synapse.startup:fade-finished",
+          )[0]?.detail.elapsed,
+          framed: q.geometryBefore
+            ? JSON.parse(q.geometryBefore).frame
+            : undefined,
+          cameraPreserved:
+            q.geometryBefore === undefined
+              ? undefined
+              : q.geometryBefore ===
+                JSON.stringify(q.fixture.exploration.capture()),
+          duration:
+            performance.getEntriesByName("synapse.startup")[0]?.duration ?? 0,
+          reason: performance
             .getEntriesByType("mark")
-            .filter((x) => x.name.startsWith("synapse.startup"))
-            .map((x) => ({ name: x.name, detail: x.detail })),
-          duration: performance.getEntriesByName("synapse.startup").at(-1)
-            ?.duration,
-          hidden: document.querySelectorAll(
-            "[data-swarm-hidden],[data-swarm-surface-hidden],[data-swarm-gate]",
-          ).length,
-          overlay: document.querySelectorAll(".swarm-overlay").length,
-          raf: q.controller.raf,
-          timer: q.controller.timer,
+            .filter((m) => m.name.startsWith("synapse.startup:finish:"))
+            .at(-1)?.name,
           audio: q.audio,
           action: q.action,
           atAction: q.atAction,
-          graphAfter: q
-            .graph()
-            ?.nodes.map((n) => ({ id: n.id, x: n.x, y: n.y })),
-          samples: q.samples,
+          cleanup:
+            q.controller.raf +
+            q.controller.timer +
+            document.querySelectorAll("[data-first-link],[data-swarm-gate]")
+              .length,
         };
       });
-      assert.equal(
-        result.hidden +
-          result.overlay +
-          result.raf +
-          result.timer +
-          result.audio,
-        0,
-        JSON.stringify(result),
-      );
-      if (name !== "css-fallback" && result.duration)
-        assert.ok(result.duration <= 4900);
-      if (
-        [
-          "full",
-          "strict",
-          "once",
-          "storage-failure",
-          "hidden-start",
-          "hidden-dom-focus",
-          "hidden-stale-claim",
-          "hidden-native-show",
-          "slow-restore",
-          "dense",
-          "scale150",
-          "scale200",
-          "large",
-        ].includes(name)
-      ) {
-        assert.ok(
-          result.marks.at(-1).name.endsWith("complete"),
-          JSON.stringify(result),
-        );
-        assert.ok(
-          result.duration >= 4400 && result.duration <= 4620,
-          JSON.stringify(result),
-        );
-        assert.deepEqual(
-          result.graphAfter,
-          graphBefore,
-          "Graph positions must match handover",
-        );
-      }
+      assert.equal(result.starts, skip ? 0 : 1, JSON.stringify(result));
+      assert.equal(result.cleanup + result.audio, 0, JSON.stringify(result));
       if (["pointer", "keyboard"].includes(name)) {
         assert.equal(result.action, 1);
         assert.deepEqual(result.atAction, { hidden: 0, overlays: 0 });
       }
-      if (name === "slow-fonts" || name === "late-claim")
-        assert.ok(result.marks.at(-1).name.endsWith("readiness-budget"));
+      const interrupted = [
+        "pointer",
+        "keyboard",
+        "touch",
+        "wheel",
+        "scroll",
+        "composition",
+        "focus",
+        "background",
+        "resize",
+        "dpr",
+        "modal",
+        "layout",
+        "unmount",
+        "css-fallback",
+        "error",
+      ];
+      if (!skip && !interrupted.includes(name)) {
+        assert.ok(result.reason.endsWith(":complete"), JSON.stringify(result));
+        if (result.details.mode === "fade") {
+          assert.equal(
+            result.fadeMs,
+            160,
+            "The composited fade reached its final keyframe",
+          );
+        } else {
+          assert.ok(
+            result.duration >= result.details.duration &&
+              result.duration < result.details.duration + 125,
+            JSON.stringify(result),
+          );
+        }
+        if (["welcome", "empty", "pending-layout"].includes(name))
+          assert.equal(result.details.mode, "fade");
+        if (
+          ["full", "slow-restore", "slow-fonts", "late-fonts"].includes(name)
+        ) {
+          assert.equal(result.details.mode, "graph");
+          assert.equal(result.details.arms, 2);
+        }
+      } else if (!skip && name !== "css-fallback")
+        assert.ok(!result.reason.endsWith(":complete"), JSON.stringify(result));
+      if (
+        ["full", "saved-frame", "slow-restore", "hidden-map-ready"].includes(
+          name,
+        )
+      ) {
+        assert.equal(result.details.mode, "graph");
+        assert.equal(
+          result.cameraPreserved,
+          true,
+          "The reveal moved the saved graph",
+        );
+      }
+      if (name === "saved-frame")
+        assert.deepEqual(result.framed, {
+          x: -56,
+          y: 14,
+          zoom: 1.35,
+          drawer: 0,
+        });
       if (name === "once" || name === "storage-failure") {
         await page.evaluate(async () => {
-          const { StartupController } =
-            await import("/src/startup/controller.ts");
-          const q = window.qa;
-          q.second = new StartupController(q.claim);
-          q.second.update(q.state);
-          q.second.attach(document.querySelector("main"));
+          const { Controller: StartupController } = await import("/fixture.js");
+          const c = new StartupController(window.qa.claim);
+          c.update(window.qa.state);
+          c.attach(document.querySelector("main"));
         });
-        await page.waitForTimeout(300);
-        assert.equal(await page.locator(".swarm-startup").count(), 0);
         assert.equal(
           await page.evaluate(
             () => performance.getEntriesByName("synapse.startup:start").length,
@@ -747,18 +712,7 @@ try {
           1,
         );
       }
-      // Once a ready region has become visible it must never be hidden to restart.
-      let shown = false;
-      for (const sample of result.samples) {
-        if (sample.opacity === "1") shown = true;
-        else
-          assert.equal(
-            shown,
-            false,
-            `${name}: visible content was hidden later`,
-          );
-      }
-      results.push({ ...result, plan });
+      results.push(result);
     }
     assert.deepEqual(errors, [], name);
     console.log(`${name}: passed`);
@@ -776,7 +730,10 @@ try {
       ),
     );
   }
+} catch (error) {
+  console.error(error);
+  throw error;
 } finally {
   await browser.close();
-  await server.close();
+  await new Promise((resolve) => server.httpServer.close(resolve));
 }

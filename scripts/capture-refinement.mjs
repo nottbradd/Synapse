@@ -170,7 +170,7 @@ await page
   .click();
 await page.waitForTimeout(1400);
 await mark("subject return");
-await page.getByRole("button", { name: "All Neurons", exact: true }).click();
+await page.getByRole("button", { name: "Networks", exact: true }).click();
 await page.waitForTimeout(1100);
 await page
   .locator(".subject-row .row-name")
@@ -200,7 +200,7 @@ await page
   .getByRole("button", { name: "Close review", exact: true })
   .first()
   .click();
-await page.getByRole("button", { name: "All Neurons", exact: true }).click();
+await page.getByRole("button", { name: "Networks", exact: true }).click();
 await page.waitForTimeout(1300);
 const end = await page.evaluate(async () => {
   const r = window.captureRecording,

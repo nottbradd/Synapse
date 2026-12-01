@@ -68,7 +68,7 @@ await page.getByRole("button", { name: "Choose package", exact: true }).click();
 await expect(
   page.getByRole("dialog").getByLabel("Name", { exact: true }),
 ).toHaveValue("Physics");
-await page.getByLabel("Destination Neuron").selectOption(qa.university.id);
+await page.getByLabel("Destination network").selectOption(qa.university.id);
 await expect(page.locator(".notice")).toContainText("Physics (2)");
 await expect(
   page.getByLabel("Import included review history"),
@@ -120,9 +120,9 @@ await page.getByRole("button", { name: "Choose folder", exact: true }).click();
 await expect(page.locator(".import-summary")).toContainText(
   "2 notes · 1 attachment",
 );
-await page.getByLabel("Destination Neuron").selectOption("new");
+await page.getByLabel("Destination network").selectOption("new");
 await page
-  .getByLabel("New Neuron name", { exact: true })
+  .getByLabel("New network name", { exact: true })
   .fill("Imported course");
 await page.getByText("1 external reference", { exact: true }).click();
 await page.screenshot({

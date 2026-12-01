@@ -20,7 +20,7 @@ export async function startProbe(page) {
       concealed: document.querySelectorAll(
         '[data-swarm-hidden="true"],[data-swarm-surface-hidden="true"]',
       ).length,
-      startup: document.querySelectorAll(".swarm-startup").length,
+      startup: document.querySelectorAll("[data-first-link]").length,
       returning: document.querySelectorAll(".swarm-return").length,
       cursors: document.querySelectorAll(".swarm-cursor").length,
       opacity: (() => {
@@ -75,50 +75,6 @@ export async function startProbe(page) {
       if (q.frames.length >= 18000) q.frames.splice(0, 6000);
       const sample = snapshot();
       q.frames.push(sample);
-      if (sample.startup && !q.schedule) {
-        const plan = globalThis[Symbol.for("synapse.startup.controller")]?.plan;
-        if (plan)
-          q.schedule = {
-            orbitEnd: plan.orbitEnd,
-            constructionEnd: plan.constructionEnd,
-            duration: plan.duration,
-            centre: plan.centre,
-            scale: plan.scale,
-            actors: plan.agents.map(
-              ({ id, name, radius, speed, departure, gone }) => ({
-                id,
-                name,
-                radius,
-                speed,
-                departure,
-                gone,
-              }),
-            ),
-            tasks: plan.tasks.map(
-              ({
-                id,
-                kind,
-                agent,
-                start,
-                work,
-                end,
-                typing,
-                anchor,
-                destination,
-              }) => ({
-                id,
-                kind,
-                agent,
-                start,
-                work,
-                end,
-                characters: typing.length,
-                anchor,
-                destination,
-              }),
-            ),
-          };
-      }
       q.raf = requestAnimationFrame(frame);
     };
     q.raf = requestAnimationFrame(frame);
@@ -170,7 +126,8 @@ export async function stopProbe(page) {
     q.stop();
     return {
       frames: q.frames,
-      schedule: q.schedule,
+      opening: performance.getEntriesByName("synapse.startup:start").at(-1)
+        ?.detail,
       events: q.events,
       native: q.native,
       audio: q.audio,
