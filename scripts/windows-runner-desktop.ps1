@@ -1,6 +1,32 @@
 # Prepare the ephemeral Windows desktop before testing installed app windows.
+param([int]$ObserveProcess)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This setup is for a disposable Actions runner.' }
+
+if ($ObserveProcess) {
+    $process = Get-Process -Id $ObserveProcess
+    Write-Output "Packaged process is running. Window='$($process.MainWindowTitle)', responding=$($process.Responding)"
+    $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$ObserveProcess")
+    foreach ($child in $children) {
+        $debugArgs = [regex]::Matches($child.CommandLine, '--remote-debugging-[a-z-]+=[a-zA-Z0-9.:]+').Value
+        Write-Output "Child $($child.Name) $($child.ProcessId) $debugArgs"
+    }
+    $ids = @($ObserveProcess) + @($children.ProcessId)
+    Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -in $ids } |
+        Select-Object LocalAddress, LocalPort, OwningProcess | Out-String | Write-Output
+    Add-Type -AssemblyName UIAutomationClient
+    foreach ($window in [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
+        [System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+        if ($window.Current.ProcessId -in $ids) {
+            $labels = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                (New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [System.Windows.Automation.ControlType]::Text)))
+            Write-Output ("Window: " + $window.Current.Name + " " + (($labels | ForEach-Object { $_.Current.Name } | Select-Object -First 8) -join ' '))
+        }
+    }
+    return
+}
 
 Add-Type -Namespace SynapseTests -Name Shell -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]

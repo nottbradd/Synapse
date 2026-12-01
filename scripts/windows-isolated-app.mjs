@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import net from "node:net";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
 
@@ -26,11 +27,15 @@ export async function startDesktop(
     stdio: ["ignore", "ignore", "pipe"],
     env: {
       ...process.env,
-      USERPROFILE: profile,
+      ...(process.env.GITHUB_ACTIONS === "true"
+        ? {}
+        : {
+            USERPROFILE: profile,
+            LOCALAPPDATA: local,
+            TEMP: path.join(local, "Temp"),
+            TMP: path.join(local, "Temp"),
+          }),
       APPDATA: roaming,
-      LOCALAPPDATA: local,
-      TEMP: path.join(local, "Temp"),
-      TMP: path.join(local, "Temp"),
       WEBVIEW2_USER_DATA_FOLDER: path.join(local, "WebView2"),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
         "--remote-debugging-address=127.0.0.1 --remote-debugging-port=" +
@@ -105,6 +110,39 @@ export async function startDesktop(
     );
     return { page, browser, app, stopped, launchedAt };
   } catch (e) {
+    if (process.env.GITHUB_ACTIONS === "true" && app.exitCode === null) {
+      const endpoint = await fetch(address + "/json/version", {
+        signal: AbortSignal.timeout(3000),
+      })
+        .then((r) => String(r.status))
+        .catch((error) => String(error.cause?.code ?? error.message));
+      const dataFolder = path.join(local, "WebView2");
+      const dataFiles = await fs.readdir(dataFolder).catch(() => []);
+      console.error(
+        "WebView2 probe:",
+        address,
+        endpoint,
+        "user data entries:",
+        dataFiles.join(", "),
+      );
+      try {
+        execFileSync(
+          "pwsh",
+          [
+            "-NoProfile",
+            "-File",
+            fileURLToPath(
+              new URL("./windows-runner-desktop.ps1", import.meta.url),
+            ),
+            "-ObserveProcess",
+            String(app.pid),
+          ],
+          { stdio: "inherit", timeout: 20000 },
+        );
+      } catch {
+        /* Preserve the original launch failure. */
+      }
+    }
     if (app.exitCode === null) app.kill();
     await browser?.close();
     if (launchMessage.trim()) console.error(launchMessage.trim());
