@@ -23,6 +23,9 @@ jobs:
         with:
           workspaces: src-tauri -> target
       - run: npm ci
+      - name: Prepare the Windows desktop and verify the prior release
+        shell: pwsh
+        run: ./scripts/windows-runner-desktop.ps1
       - run: npm ci --prefix backend/ai
       - run: npm test --prefix backend/ai
       - run: npm run typecheck
@@ -37,10 +40,6 @@ jobs:
         shell: pwsh
         run: |
           $previous = Join-Path $env:RUNNER_TEMP 'Synapse_1.0.0_x64-setup.exe'
-          Invoke-WebRequest 'https://github.com/nottbradd/Synapse/releases/download/v1.0.0/Synapse_1.0.0_x64-setup.exe' -OutFile $previous
-          if ((Get-FileHash $previous).Hash -ne '5574a2c36ad8cae7f704d05a9ab64eb9a81f0a1119e15a23529abec9d3c79a0c') {
-            throw 'Previous installer checksum failed.'
-          }
           ./scripts/windows-shortcut-smoke.ps1 -Installer (Get-Item src-tauri/target/release/bundle/nsis/*-setup.exe).FullName -PreviousInstaller $previous
       - uses: actions/upload-artifact@v4
         with:

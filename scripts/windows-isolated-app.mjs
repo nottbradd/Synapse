@@ -23,7 +23,7 @@ export async function startDesktop(
   await new Promise((resolve) => portProbe.close(resolve));
   const launchedAt = performance.timeOrigin + performance.now();
   const app = spawn(path.resolve(executable), args, {
-    stdio: "ignore",
+    stdio: ["ignore", "ignore", "pipe"],
     env: {
       ...process.env,
       USERPROFILE: profile,
@@ -35,23 +35,37 @@ export async function startDesktop(
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
         "--remote-debugging-address=127.0.0.1 --remote-debugging-port=" +
         new URL(address).port +
-        (deviceScaleFactor ? ` --force-device-scale-factor=${deviceScaleFactor}` : ""),
+        (deviceScaleFactor
+          ? ` --force-device-scale-factor=${deviceScaleFactor}`
+          : ""),
     },
+  });
+  let launchMessage = "";
+  app.stderr.setEncoding("utf8");
+  app.stderr.on("data", (chunk) => {
+    launchMessage = (launchMessage + chunk).slice(-3000);
   });
   const stopped = once(app, "exit");
   onSpawn?.(app.pid);
   let browser;
   try {
-    await expect
-      .poll(
-        async () =>
-          app.exitCode === null &&
-          (await fetch(address + "/json/version")
-            .then((r) => r.ok)
-            .catch(() => false)),
-        { timeout: 30000 },
-      )
-      .toBe(true);
+    await Promise.race([
+      expect
+        .poll(
+          async () =>
+            await fetch(address + "/json/version")
+              .then((r) => r.ok)
+              .catch(() => false),
+          {
+            timeout: 45000,
+            message: "Waiting for the packaged WebView2 runtime",
+          },
+        )
+        .toBe(true),
+      stopped.then(([code]) => {
+        throw new Error("Synapse exited during startup with code " + code);
+      }),
+    ]);
     browser = await chromium.connectOverCDP(address, { noDefaults: true });
     const context = browser.contexts()[0];
     // WebView2 briefly exposes a provisional page and can abort its first
@@ -93,6 +107,7 @@ export async function startDesktop(
   } catch (e) {
     if (app.exitCode === null) app.kill();
     await browser?.close();
+    if (launchMessage.trim()) console.error(launchMessage.trim());
     throw e;
   }
 }
