@@ -3,6 +3,7 @@ import type { Snapshot } from "../types";
 import {
   Exploration,
   scopedNotes,
+  networkNodeId,
   subjectNodeId,
   type FocusView,
 } from "./exploration";
@@ -121,18 +122,30 @@ describe("bounded knowledge views", () => {
       subject_id: "s1",
     });
   });
-  it("uses subject UUIDs, distinguishes duplicate names and aggregates only real cross-subject links", () => {
+  it("nests subject and note points under their real networks and rolls up only real links", () => {
     const s = snapshot(),
       data = network(s, { kind: "overview", neuron: null });
     expect(data.nodes.map((n) => n.id)).toEqual([
-      subjectNodeId("s1"),
-      subjectNodeId("s2"),
+      networkNodeId("n1"),
+      networkNodeId("n2"),
     ]);
-    expect(data.nodes.map((n) => n.title)).toEqual([
-      "Physics · Revision",
-      "Physics · Other",
-    ]);
+    expect(data.nodes.map((n) => n.title)).toEqual(["Revision", "Other"]);
     expect(data.links).toHaveLength(1);
+    for (const [n, subject] of [
+      ["n1", "s1"],
+      ["n2", "s2"],
+    ]) {
+      const children = network(s, { kind: "overview", neuron: n });
+      expect(children.nodes.map((g) => [g.id, g.title])).toEqual([
+        [subjectNodeId(subject), "Physics"],
+      ]);
+      expect(children.links).toEqual([]);
+      expect(
+        network(s, { kind: "subnetwork", subject }).nodes.map((g) => g.id),
+      ).toEqual(
+        s.notes.filter((g) => g.subject_id === subject).map((g) => g.id),
+      );
+    }
     s.edges = [];
     expect(network(s, { kind: "overview", neuron: null }).links).toEqual([]);
   });

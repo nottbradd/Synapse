@@ -33,9 +33,11 @@ export function useModalFocus(active: string) {
         ),
       ).filter((e) => e.offsetParent !== null);
     (
+      modal.querySelector<HTMLElement>("[data-initial-focus]:not(:disabled)") ??
       modal.querySelector<HTMLElement>(
         'input:not([type="checkbox"]):not(:disabled)',
-      ) ?? elements()[0]
+      ) ??
+      elements()[0]
     )?.focus();
     const trap = (event: KeyboardEvent) => {
       if (event.key !== "Tab") return;

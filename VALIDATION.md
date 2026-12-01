@@ -1,5 +1,15 @@
 # Synapse validation
 
+## Synapse 1.1.2 for Windows x64
+
+Windows 11 review runs exercised LF, CRLF and mixed-line-ending Markdown files. Accepting the disk version cleared the unsaved indicator. No-op saves preserved the original bytes, and a stale write retained the draft for retry. Packaged tests also covered keyboard network rename, failed vault opens, new-note editing, Review shortcuts and focus return at 200% WebView scaling.
+
+The 4,096-note fixture exercised fresh folder adoption and initialized restores. First link used the saved graph or faded into a usable workspace. Native Alt-Tab and activation each triggered one silent return accent. Reduced motion, a short absence and native picker cancellation suppressed the accent.
+
+The Switchback SVG contains dedicated 16 px and 24 px drawings. The approved preview and standalone artwork matched pixel for pixel at 16, 24 and 160 px. Windows rendered the packaged 16, 24 and 32 px frames on light and dark surfaces with a warm-white rim. The Start menu shortcut and a direct launch both displayed the new mark in the Windows 11 taskbar.
+
+The release workflow installs the Windows package in a disposable account, checks the installed version and shortcuts, exercises the app, and upgrades a copy of the public 1.0.0 installation. For the published installer checksum and the outcome of those checks, see the [1.1.2 release](https://github.com/nottbradd/Synapse/releases/tag/v1.1.2).
+
 ## Synapse v1 Windows release
 
 The public v1 installer includes the frosted workspace, warm-white Windows title bar and transparent application icon. Its filename is `Synapse_1.0.0_x64-setup.exe`. Use the [v1 release checksums](https://github.com/nottbradd/Synapse/releases/download/v1.0.0/SHA256SUMS.txt) to verify that download. The dated entries below record the hashes of earlier review builds.

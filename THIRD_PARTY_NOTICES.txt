@@ -1,4 +1,4 @@
-Synapse 1.0.0 — third-party notices
+Synapse 1.0.1 — third-party notices
 
 Synapse itself is GPL-3.0-only. Dependencies retain the licenses below.
 This inventory includes the Windows dependency closure and production npm packages; some build-time components are not part of the installed executable. No dependency source has been modified.

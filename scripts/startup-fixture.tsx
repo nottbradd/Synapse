@@ -1,4 +1,12 @@
 // Browser-only lifecycle fixture, never imported by the production app.
+export { StartupController as Controller } from "../src/startup/controller";
+export {
+  preferences,
+  resolveReducedMotion,
+} from "../src/interaction/preferences";
+export { graphPresentation } from "../src/startup/presentation";
+export { ReturnController } from "../src/startup/return";
+export { withNativeDialog } from "../src/startup/suppression";
 import { StrictMode, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type {
@@ -21,6 +29,8 @@ export function mountWorkspace(
     welcome?: boolean;
     drawer?: boolean;
     dense?: boolean;
+    allNotes?: boolean;
+    savedFrame?: boolean;
   } = {},
 ) {
   const host = document.createElement("div"),
@@ -38,7 +48,10 @@ export function mountWorkspace(
       root: null,
       legacy: false,
     })),
-    location: { neuron_id: null, subject_id: options.dense ? "physics" : null },
+    location: {
+      neuron_id: "study",
+      subject_id: options.dense ? "physics" : null,
+    },
     fallback_subject: "general",
   };
   const notes = Array.from({ length: options.dense ? 300 : 15 }, (_, i) => ({
@@ -69,6 +82,13 @@ export function mountWorkspace(
   if (options.empty) snapshot.organization.subjects = [];
   const exploration = new Exploration();
   exploration.sync(snapshot);
+  if (options.allNotes) exploration.scope = { kind: "all-notes" };
+  if (options.savedFrame)
+    exploration.restore = {
+      scope: exploration.scope,
+      frame: { x: -56, y: 14, zoom: 1.35, drawer: 0 },
+      positions: {},
+    };
   let makeReady = () => {};
   function Workspace() {
     const main = useRef<HTMLElement>(null),
@@ -83,17 +103,18 @@ export function mountWorkspace(
       <main
         ref={main}
         className="app"
+        data-workspace-ready={ready || undefined}
         data-motion={state.reduced ? "reduced" : "full"}
       >
         {!ready ? (
-          <div className="startup-restoring" role="status">
-            Restoring your workspace…
+          <div className="sr-only" role="status">
+            Opening notes…
           </div>
         ) : options.welcome ? (
           <div className="welcome">
             <h1 data-swarm="text">Synapse 👩🏽‍💻</h1>
             <button id="first" data-swarm="box">
-              Open vault
+              Open notes folder
             </button>
             <p>Choose a folder of Markdown notes</p>
             <button data-swarm="box">Preferences</button>
@@ -128,7 +149,7 @@ export function mountWorkspace(
               {!options.collapsed && (
                 <nav className="hierarchy">
                   <button className="all-row selected" data-swarm="box">
-                    <span data-swarm-label="">All Neurons</span>
+                    <span data-swarm-label="">Networks</span>
                   </button>
                   <div className="tree-row neuron-row" data-swarm="box">
                     Study workspace
@@ -149,7 +170,7 @@ export function mountWorkspace(
                 </nav>
               )}
               <div className="sidebar-actions" data-swarm="box">
-                <button>New Neuron</button>
+                <button>New network</button>
                 <button>New subject</button>
                 <button>Import subject</button>
               </div>
@@ -168,6 +189,10 @@ export function mountWorkspace(
               auxiliaryOpen={options.drawer}
               onOpen={() => {}}
               onNewNote={() => {}}
+              onNewSubject={() => {}}
+              onNewNetwork={() => {}}
+              onArchives={() => {}}
+              onLocation={() => {}}
             />
             {options.drawer && (
               <div ref={drawer} className="editor-drawer">

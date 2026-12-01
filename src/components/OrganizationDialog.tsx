@@ -4,6 +4,7 @@ import { open, save } from "../startup/dialogs";
 import { FileArchive, FolderOpen, LoaderCircle, X } from "lucide-react";
 import {
   subjects,
+  message,
   type ImportPreview,
   type Snapshot,
   type Subject,
@@ -18,7 +19,10 @@ export default function OrganizationDialog({
   w,
   onClose,
 }: {
-  action: Action;
+  action: {
+    kind: Exclude<Action["kind"], "delete-subject" | "archives">;
+    id?: string;
+  };
   w: Workspace;
   onClose: () => void;
 }) {
@@ -39,16 +43,24 @@ export default function OrganizationDialog({
   const [preview, setPreview] = useState<ImportPreview | null>(null),
     [includeHistory, setIncludeHistory] = useState(false);
   const [phase, setPhase] = useState<
-    "idle" | "reading" | "publishing" | "exporting"
+    "idle" | "saving" | "reading" | "publishing" | "exporting"
   >("idle");
   const [error, setError] = useState("");
+  const nameField = useRef<HTMLInputElement>(null);
+  const naming =
+    action.kind === "rename" ||
+    action.kind === "new-neuron" ||
+    action.kind === "new-subject";
   const canceled = useRef(false);
   const busy = phase !== "idle" || w.busy;
+  useEffect(() => {
+    if (naming && error && !busy) nameField.current?.focus();
+  }, [naming, error, busy]);
   const title = {
-    "new-neuron": "New Neuron",
+    "new-neuron": "New network",
     "new-subject": "New subject",
-    rename: "Rename",
-    assign: "Assign to Neuron",
+    rename: neuron ? "Rename network" : "Rename subject",
+    assign: "Assign to network",
     import: "Import subject",
     export: "Export subject",
   }[action.kind];
@@ -129,6 +141,11 @@ export default function OrganizationDialog({
   async function submit() {
     if (busy) return;
     setError("");
+    if (naming && !name.trim()) {
+      setError("Enter a name.");
+      nameField.current?.focus();
+      return;
+    }
     try {
       if (
         action.kind === "new-neuron" ||
@@ -136,6 +153,7 @@ export default function OrganizationDialog({
         action.kind === "rename" ||
         action.kind === "assign"
       ) {
+        setPhase("saving");
         const result = await w.organize(
           action.kind === "new-neuron"
             ? { kind: "new_neuron", name }
@@ -221,10 +239,12 @@ export default function OrganizationDialog({
       onClose();
     } catch (e) {
       feedback.action({ kind: "error" });
+      const writeError =
+        naming && typeof e === "object" && e && "code" in e && e.code === "io";
       setError(
-        typeof e === "object" && e && "message" in e
-          ? String(e.message)
-          : String(e),
+        writeError
+          ? `${message(e)} Check write access to the notes folder, then save again.`
+          : message(e),
       );
     } finally {
       setPhase("idle");
@@ -233,9 +253,9 @@ export default function OrganizationDialog({
   }
   const destinationSelect = (
     <label>
-      Neuron
+      Network
       <select
-        aria-label="Destination Neuron"
+        aria-label="Destination network"
         disabled={busy}
         value={destination}
         onChange={(e) => setDestination(e.target.value)}
@@ -245,7 +265,7 @@ export default function OrganizationDialog({
             {n.name}
           </option>
         ))}
-        {action.kind === "import" && <option value="new">New Neuron…</option>}
+        {action.kind === "import" && <option value="new">New network…</option>}
       </select>
     </label>
   );
@@ -255,6 +275,8 @@ export default function OrganizationDialog({
         className="dialog glass"
         role="dialog"
         aria-modal="true"
+        aria-busy={busy}
+        noValidate={naming}
         aria-label={title}
         onSubmit={(e) => {
           e.preventDefault();
@@ -266,12 +288,17 @@ export default function OrganizationDialog({
           <button
             type="button"
             aria-label="Close dialog"
-            disabled={phase === "publishing" || phase === "exporting"}
+            disabled={busy && phase !== "reading"}
             onClick={close}
           >
             <X size={18} />
           </button>
         </header>
+        {action.kind === "new-neuron" && (
+          <p className="creation-destination">
+            Vault <strong>{w.vault!.name}</strong>
+          </p>
+        )}
         {action.kind === "import" && !preview && (
           <>
             <div className="import-choices">
@@ -324,17 +351,35 @@ export default function OrganizationDialog({
           action.kind === "new-subject" ||
           action.kind === "rename" ||
           (action.kind === "import" && preview)) && (
-          <label>
-            Name
+          <div className="name-field">
+            <label htmlFor="organization-name">Name</label>
             <input
+              id="organization-name"
+              ref={nameField}
+              aria-invalid={(!!error && naming) || undefined}
+              aria-describedby={
+                error && naming ? "organization-name-error" : undefined
+              }
               autoFocus
               maxLength={120}
               required
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                setName(e.target.value);
+                setError("");
+              }}
               disabled={busy}
             />
-          </label>
+            {error && naming && (
+              <p
+                id="organization-name-error"
+                role="alert"
+                className="form-error selectable"
+              >
+                {error}
+              </p>
+            )}
+          </div>
         )}
         {(action.kind === "new-subject" ||
           action.kind === "assign" ||
@@ -342,7 +387,7 @@ export default function OrganizationDialog({
           destinationSelect}
         {destination === "new" && (
           <label>
-            New Neuron name
+            New network name
             <input
               required
               maxLength={120}
@@ -387,12 +432,6 @@ export default function OrganizationDialog({
               />
             </label>
           </div>
-        )}
-        {(action.kind === "assign" || action.kind === "rename") && (
-          <p>
-            Names and organization change here. Note files keep their paths and
-            review history.
-          </p>
         )}
         {preview && (
           <div className="import-summary">
@@ -456,7 +495,7 @@ export default function OrganizationDialog({
             </button>
           </div>
         )}
-        {phase !== "idle" && (
+        {phase !== "idle" && phase !== "saving" && (
           <p className="progress" role="status">
             <LoaderCircle size={17} className="spin" />
             {phase === "reading"
@@ -466,7 +505,7 @@ export default function OrganizationDialog({
                 : "Creating package…"}
           </p>
         )}
-        {error && (
+        {error && !naming && (
           <p className="form-error selectable" role="alert">
             {error}
           </p>
@@ -474,7 +513,7 @@ export default function OrganizationDialog({
         <footer>
           <button
             type="button"
-            disabled={phase === "publishing" || phase === "exporting"}
+            disabled={busy && phase !== "reading"}
             onClick={close}
           >
             Cancel
@@ -484,22 +523,22 @@ export default function OrganizationDialog({
               className="primary"
               disabled={
                 busy ||
-                ((action.kind === "new-neuron" ||
-                  action.kind === "new-subject" ||
-                  action.kind === "rename" ||
-                  action.kind === "import") &&
-                  !name.trim()) ||
+                (action.kind === "import" && !name.trim()) ||
                 (destination === "new" && !newNeuron.trim())
               }
               type="submit"
             >
-              {action.kind === "import"
-                ? "Import subject"
-                : action.kind === "export"
-                  ? "Choose destination"
-                  : action.kind === "assign"
-                    ? "Assign subject"
-                    : "Save"}
+              {phase === "saving" ? (
+                <span role="status">Saving…</span>
+              ) : action.kind === "import" ? (
+                "Import subject"
+              ) : action.kind === "export" ? (
+                "Choose destination"
+              ) : action.kind === "assign" ? (
+                "Assign subject"
+              ) : (
+                "Save"
+              )}
             </button>
           )}
         </footer>

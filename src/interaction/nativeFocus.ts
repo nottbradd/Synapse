@@ -1,6 +1,9 @@
 interface FocusWindow {
   isFocused(): Promise<boolean>;
   listen(event: string, handler: () => void): Promise<() => void>;
+  onActivation?(
+    handler: (event: { payload: boolean }) => void,
+  ): Promise<() => void>;
   onFocusChanged(
     handler: (event: { payload: boolean }) => void,
   ): Promise<() => void>;
@@ -35,9 +38,16 @@ export function attachNativeFocus(
       },
     );
   };
-  const unlisten = nativeWindow.onFocusChanged(({ payload }) => {
+  const activation = nativeWindow.onActivation?.(({ payload }) => {
     ++revision;
     publish(payload);
+  });
+  const unlisten = nativeWindow.onFocusChanged(({ payload }) => {
+    if (activation) reconcile();
+    else {
+      ++revision;
+      publish(payload);
+    }
   });
   const unlistenShown = nativeWindow.listen("synapse-window-shown", () => {
     if (!alive) return;
@@ -55,6 +65,10 @@ export function attachNativeFocus(
     dom.removeEventListener("focus", reconcile);
     dom.removeEventListener("blur", reconcile);
     visibility.removeEventListener("visibilitychange", reconcile);
+    void activation?.then(
+      (remove) => remove(),
+      () => {},
+    );
     void unlisten.then(
       (remove) => remove(),
       () => {},

@@ -43,7 +43,13 @@ export class ReturnController {
       target.addEventListener(name, fn, { capture: true, passive: true });
       cleanups.push(() => target.removeEventListener(name, fn, true));
     };
-    const input = () => {
+    const input = (event?: Event) => {
+      if (
+        event instanceof KeyboardEvent &&
+        (event.key === "Alt" || (event.altKey && event.key === "Tab"))
+      )
+        return;
+      if (this.stable) this.away = null;
       this.lastInput = performance.now();
       this.finish("interaction");
     };
@@ -54,9 +60,11 @@ export class ReturnController {
       "input",
       "wheel",
       "touchstart",
-      "scroll",
     ])
       on(window, e, input);
+    on(window, "scroll", () => {
+      if (this.started !== null) this.finish("interaction");
+    });
     on(window, "compositionstart", () => {
       this.composing = true;
       input();
@@ -69,12 +77,11 @@ export class ReturnController {
       this.away = null;
       this.finish("suppressed");
     });
-    on(window, "focus", () => {
-      if (!this.native) this.foreground(true);
+    on(window, "focus", (e) => {
+      if (!this.native && e.target === window) this.foreground(true);
     });
-    on(window, "blur", () => {
-      if (!this.native) this.foreground(false);
-      else this.finish("dom-background");
+    on(window, "blur", (e) => {
+      if (!this.native && e.target === window) this.foreground(false);
     });
     on(document, "visibilitychange", () => {
       if (document.hidden) {
@@ -105,23 +112,20 @@ export class ReturnController {
       previous = this.focused;
     this.focused = value;
     if (!value) {
-      if (previous && this.seen) this.away = now;
+      if (previous && this.seen) this.away ??= now;
       this.finish("background");
       return;
     }
     const first = !this.seen;
     this.seen = true;
     const absence = this.away === null ? 0 : now - this.away;
-    this.away = null;
-    if (
-      first ||
-      absence < SWARM.away ||
-      now - this.last < SWARM.cooldown ||
-      !this.eligible()
-    )
+    if (first || absence < SWARM.away || now - this.last < SWARM.cooldown) {
+      this.away = null;
       return;
+    }
     this.stable = window.setTimeout(() => {
       this.stable = 0;
+      this.away = null;
       if (this.eligible()) this.start();
     }, SWARM.stable);
   }

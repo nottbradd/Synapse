@@ -2,6 +2,7 @@ import type { Snapshot } from "../types";
 import {
   scopedNotes,
   subjectNodeId,
+  networkNodeId,
   type GraphScope,
   type NodePlacement,
 } from "./exploration";
@@ -23,31 +24,40 @@ export function network(snapshot: Snapshot, scope: GraphScope) {
         .map((e) => ({ ...e })),
     };
   }
-  const subjects = snapshot.organization.subjects.filter(
-    (s) => !scope.neuron || s.neuron_id === scope.neuron,
+  const root = !scope.neuron;
+  const groups = root
+    ? snapshot.organization.neurons
+    : snapshot.organization.subjects.filter(
+        (s) => s.neuron_id === scope.neuron,
+      );
+  const ids = new Set(groups.map((s) => s.id));
+  const prefix = root ? networkNodeId : subjectNodeId;
+  const membership = new Map(
+    snapshot.notes.map((n) => [n.id, root ? n.neuron_id : n.subject_id]),
   );
-  const ids = new Set(subjects.map((s) => s.id));
-  const membership = new Map(snapshot.notes.map((n) => [n.id, n.subject_id]));
+  const counts = new Map<string, number>();
+  for (const entry of root
+    ? snapshot.organization.subjects.map((s) => s.neuron_id)
+    : membership.values()) {
+    counts.set(entry, (counts.get(entry) ?? 0) + 1);
+  }
   const links = new Map<string, SceneLink>();
   for (const edge of snapshot.edges) {
     const a = membership.get(edge.source),
       b = membership.get(edge.target);
     if (!a || !b || a === b || !ids.has(a) || !ids.has(b)) continue;
-    const [source, target] = [subjectNodeId(a), subjectNodeId(b)].sort();
+    const [source, target] = [prefix(a), prefix(b)].sort();
     links.set(JSON.stringify([source, target]), { source, target });
   }
   return {
-    nodes: subjects.map((s): SceneNode => ({
-      id: subjectNodeId(s.id),
-      subject_id: s.id,
-      neuron_id: s.neuron_id,
-      subject: s.preset,
-      title:
-        s.name +
-        (subjects.filter((o) => o.name === s.name).length > 1
-          ? ` · ${snapshot.organization.neurons.find((n) => n.id === s.neuron_id)?.name ?? "Neuron"}`
-          : ""),
-      neighbors: snapshot.notes.filter((n) => n.subject_id === s.id).length,
+    nodes: groups.map((g): SceneNode => ({
+      id: prefix(g.id),
+      networkNode: root,
+      title: g.name,
+      neuron_id: "neuron_id" in g ? g.neuron_id : g.id,
+      subject_id: root ? "" : g.id,
+      subject: "preset" in g ? g.preset : "general",
+      neighbors: counts.get(g.id) ?? 0,
       revision: "",
       role: "subnetwork",
     })),

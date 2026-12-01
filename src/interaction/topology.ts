@@ -7,6 +7,7 @@ import {
 import { network, NetworkMotion, placements } from "./network";
 export type SceneNode = Note & {
   role?: SemanticRole;
+  networkNode?: boolean;
   x?: number;
   y?: number;
   vx?: number;
@@ -58,6 +59,9 @@ export class GraphTopology {
   reveal = new NetworkMotion();
   nested = false;
   private entry = -1;
+  private indexed?: Snapshot;
+  private indexedScope?: GraphScope;
+  private indexedRevision = -1;
   positions = new Map<string, SceneNode>();
   anchors = new Map<string, { x: number; y: number }>();
   key = "";
@@ -136,6 +140,15 @@ export class GraphTopology {
     revision: number,
     restore?: FocusView,
   ) {
+    if (
+      this.indexed === snapshot &&
+      this.indexedScope === scope &&
+      this.indexedRevision === revision
+    )
+      return this.data;
+    this.indexed = snapshot;
+    this.indexedScope = scope;
+    this.indexedRevision = revision;
     this.nested = true;
     const wanted = network(snapshot, scope);
     const key = JSON.stringify([
@@ -196,6 +209,7 @@ export class GraphTopology {
     }
     const valid = new Set([
       ...snapshot.notes.map((n) => n.id),
+      ...snapshot.organization.neurons.map((n) => `\u0000network:${n.id}`),
       ...snapshot.organization.subjects.map((s) => `\u0000subject:${s.id}`),
     ]);
     for (const id of this.positions.keys())

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   ChevronDown,
@@ -6,7 +6,6 @@ import {
   FolderOpen,
   Layers,
   Network,
-  Waypoints,
   Settings2,
   MoreHorizontal,
   PanelLeftClose,
@@ -19,9 +18,18 @@ import {
 } from "lucide-react";
 import type { Workspace } from "../hooks/useWorkspace";
 import NoteTree from "./NoteTree";
+import BrandMark from "./BrandMark";
+import { revealSubjectRow } from "../interaction/sidebarScroll";
 export type Action = {
   kind:
-    "new-neuron" | "new-subject" | "rename" | "assign" | "import" | "export";
+    | "new-neuron"
+    | "new-subject"
+    | "rename"
+    | "assign"
+    | "import"
+    | "export"
+    | "delete-subject"
+    | "archives";
   id?: string;
 };
 export default function Sidebar({
@@ -64,17 +72,30 @@ export default function Sidebar({
   const [menu, setMenu] = useState<{
     id: string;
     neuron: boolean;
-    top: number;
+    opener: HTMLButtonElement;
   } | null>(null);
-  useEffect(() => {
-    if (!menu) return;
-    document.querySelector<HTMLButtonElement>(".context-menu button")?.focus();
+  const menuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const popup = menuRef.current;
+    if (!menu || !popup) return;
+    const position = () => {
+      const r = menu.opener.getBoundingClientRect();
+      const above = r.bottom + popup.offsetHeight + 8 > window.innerHeight;
+      popup.style.top = `${Math.max(8, above ? r.top - popup.offsetHeight : r.bottom)}px`;
+      popup.style.left = `${Math.max(8, Math.min(r.right - popup.offsetWidth, window.innerWidth - popup.offsetWidth - 8))}px`;
+      popup.style.transformOrigin = above ? "right bottom" : "right top";
+    };
+    position();
+    const resize = new ResizeObserver(position);
+    resize.observe(popup);
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    popup.querySelector<HTMLButtonElement>("button")?.focus();
     const close = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" || e.key === "Tab") {
+        if (e.key === "Escape") e.preventDefault();
         setMenu(null);
-        document
-          .querySelector<HTMLButtonElement>(`[data-menu-id="${menu.id}"]`)
-          ?.focus();
+        menu.opener.focus();
       }
     };
     const arrows = (e: KeyboardEvent) => {
@@ -96,8 +117,37 @@ export default function Sidebar({
     return () => {
       window.removeEventListener("keydown", close);
       window.removeEventListener("keydown", arrows);
+      window.removeEventListener("scroll", position, true);
+      window.removeEventListener("resize", position);
+      resize.disconnect();
     };
   }, [menu]);
+  const hierarchy = useRef<HTMLElement>(null);
+  const subjectId =
+    w.selected?.subject_id ?? vault?.organization.location.subject_id;
+  const networkId = vault?.organization.subjects.find(
+    (s) => s.id === subjectId,
+  )?.neuron_id;
+  useLayoutEffect(() => {
+    if (!subjectId || !networkId || collapsed) return;
+    setClosed((previous) => {
+      if (!previous.has(networkId)) return previous;
+      const next = new Set(previous);
+      next.delete(networkId);
+      return next;
+    });
+    const reveal = () => {
+      const list = hierarchy.current;
+      const row = list?.querySelector<HTMLElement>(
+        `[data-subject-id="${CSS.escape(subjectId)}"]`,
+      );
+      if (!list || !row) return;
+      revealSubjectRow(list, row);
+    };
+    reveal();
+    const frame = requestAnimationFrame(reveal);
+    return () => cancelAnimationFrame(frame);
+  }, [subjectId, networkId, collapsed]);
   if (!vault) return null;
   const org = vault.organization,
     location = org.location,
@@ -110,10 +160,7 @@ export default function Sidebar({
       return next;
     });
   const action = (a: Action) => {
-    if (menu)
-      document
-        .querySelector<HTMLButtonElement>(`[data-menu-id="${menu.id}"]`)
-        ?.focus();
+    menu?.opener.focus();
     setMenu(null);
     onAction(a);
   };
@@ -131,7 +178,9 @@ export default function Sidebar({
     <button
       data-menu-id={id}
       className="row-more"
-      title="More actions"
+      title={neuron ? "Network actions" : "Subject actions"}
+      aria-haspopup="menu"
+      aria-controls={menu?.id === id ? "organization-menu" : undefined}
       aria-label={`Actions for ${neuron ? org.neurons.find((n) => n.id === id)?.name : org.subjects.find((s) => s.id === id)?.name}`}
       aria-expanded={menu?.id === id}
       onClick={(e) =>
@@ -141,10 +190,7 @@ export default function Sidebar({
             : {
                 id,
                 neuron,
-                top: Math.min(
-                  e.currentTarget.getBoundingClientRect().bottom,
-                  window.innerHeight - 228,
-                ),
+                opener: e.currentTarget,
               },
         )
       }
@@ -161,7 +207,7 @@ export default function Sidebar({
       >
         <header className="sidebar-head">
           <span className="brand">
-            <Waypoints size={19} data-swarm="box" />
+            <BrandMark size={24} />
             {!collapsed && <span data-swarm="text">Synapse</span>}
           </span>
           <button
@@ -188,8 +234,8 @@ export default function Sidebar({
               <Network size={18} />
             </button>
             <button
-              title="Create study material"
-              aria-label="Create study material"
+              title="Create study materials"
+              aria-label="Create study materials"
               onClick={() => onStudy("create")}
             >
               <Plus size={18} />
@@ -237,8 +283,8 @@ export default function Sidebar({
               <BookOpen size={19} />
             </button>
             <button
-              title="Open vault"
-              aria-label="Open vault"
+              title="Open notes folder"
+              aria-label="Open notes folder"
               disabled={busy}
               onClick={() => void w.chooseVault()}
             >
@@ -252,8 +298,8 @@ export default function Sidebar({
                 {vault.name}
               </strong>
               <button
-                title="Open vault"
-                aria-label="Open vault"
+                title="Open notes folder"
+                aria-label="Open notes folder"
                 disabled={busy}
                 onClick={() => void w.chooseVault()}
               >
@@ -276,16 +322,22 @@ export default function Sidebar({
                 </button>
               )}
             </label>
-            <button
-              className="new-note"
-              data-swarm="box"
-              disabled={busy}
-              onClick={() => onNewNote()}
+            {w.exploration.scope.kind !== "subnetwork" && (
+              <button
+                className="new-note"
+                data-swarm="box"
+                disabled={busy}
+                onClick={() => onNewNote()}
+              >
+                <Plus size={17} />
+                <span data-swarm-label="">New note</span>
+              </button>
+            )}
+            <nav
+              ref={hierarchy}
+              className="hierarchy"
+              aria-label="Networks and subjects"
             >
-              <Plus size={17} />
-              <span data-swarm-label="">New note</span>
-            </button>
-            <nav className="hierarchy" aria-label="Neurons and subjects">
               <div className="vault-views" data-swarm="box">
                 <button
                   className={`all-row ${!allNotes && !location.neuron_id ? "selected" : ""}`}
@@ -297,7 +349,7 @@ export default function Sidebar({
                   }
                 >
                   <Layers size={16} />
-                  <span data-swarm-label="">All Neurons</span>
+                  <span data-swarm-label="">Networks</span>
                 </button>
                 <button
                   className={`all-row ${allNotes ? "selected" : ""}`}
@@ -346,6 +398,7 @@ export default function Sidebar({
                           <div key={subject.id} className="subject-group">
                             <div
                               className={`tree-row subject-row ${!allNotes && location.subject_id === subject.id ? "selected" : ""}`}
+                              data-subject-id={subject.id}
                               data-swarm="duplicate"
                             >
                               {disclosure(subject.id, subject.name)}
@@ -375,7 +428,14 @@ export default function Sidebar({
                               {more(subject.id, false)}
                             </div>
                             {(!closed.has(subject.id) || query) && (
-                              <div className="note-rows" data-swarm="box">
+                              <div
+                                className={
+                                  notes.length > 48
+                                    ? "note-rows dense-note-rows"
+                                    : "note-rows"
+                                }
+                                data-swarm="box"
+                              >
                                 <NoteTree
                                   notes={notes}
                                   subject={subject}
@@ -399,25 +459,35 @@ export default function Sidebar({
               ))}
             </nav>
             <div className="sidebar-actions" data-swarm="box">
-              <button
-                disabled={busy}
-                onClick={() => action({ kind: "new-neuron" })}
-              >
-                <Plus size={16} />
-                New Neuron
-              </button>
-              <button
-                disabled={busy}
-                onClick={() =>
-                  action({
-                    kind: "new-subject",
-                    id: location.neuron_id ?? org.neurons[0]?.id,
-                  })
-                }
-              >
-                <Plus size={16} />
-                New subject
-              </button>
+              {!(
+                w.exploration.scope.kind === "overview" &&
+                !w.exploration.scope.neuron
+              ) && (
+                <button
+                  disabled={busy}
+                  onClick={() => action({ kind: "new-neuron" })}
+                >
+                  <Plus size={16} />
+                  New network
+                </button>
+              )}
+              {!(
+                w.exploration.scope.kind === "overview" &&
+                !!w.exploration.scope.neuron
+              ) && (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    action({
+                      kind: "new-subject",
+                      id: location.neuron_id ?? org.neurons[0]?.id,
+                    })
+                  }
+                >
+                  <Plus size={16} />
+                  New subject
+                </button>
+              )}
               <button
                 disabled={busy}
                 onClick={() => action({ kind: "import" })}
@@ -430,7 +500,7 @@ export default function Sidebar({
               <div className="study-entries">
                 <button onClick={() => onStudy("create")}>
                   <Plus size={17} />
-                  <span data-swarm-label="">Create</span>
+                  <span data-swarm-label="">Create study materials</span>
                 </button>
                 <button onClick={() => onStudy("library")}>
                   <BookOpen size={17} />
@@ -469,18 +539,25 @@ export default function Sidebar({
       </aside>
       {menu && (
         <>
-          <div className="menu-dismiss" onClick={() => setMenu(null)} />
           <div
+            className="menu-dismiss"
+            onClick={() => {
+              menu.opener.focus();
+              setMenu(null);
+            }}
+          />
+          <div
+            ref={menuRef}
+            id="organization-menu"
             className="context-menu glass"
             role="menu"
             aria-label="Organization actions"
-            style={{ top: menu.top, left: collapsed ? 80 : 144 }}
           >
             <button
               role="menuitem"
               onClick={() => action({ kind: "rename", id: menu.id })}
             >
-              Rename
+              {menu.neuron ? "Rename network" : "Rename subject"}
             </button>
             {menu.neuron ? (
               <button
@@ -504,13 +581,21 @@ export default function Sidebar({
                   role="menuitem"
                   onClick={() => action({ kind: "assign", id: menu.id })}
                 >
-                  Assign to Neuron
+                  Assign to network
                 </button>
                 <button
                   role="menuitem"
                   onClick={() => action({ kind: "export", id: menu.id })}
                 >
                   Export subject
+                </button>
+                <button
+                  role="menuitem"
+                  onClick={() =>
+                    action({ kind: "delete-subject", id: menu.id })
+                  }
+                >
+                  Delete subject
                 </button>
               </>
             )}

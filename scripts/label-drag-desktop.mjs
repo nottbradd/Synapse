@@ -51,7 +51,7 @@ const scoped = await page.evaluate(() =>
 expect(scoped).toEqual(
   overview.positions.filter(([id]) => id.startsWith("Physics/")),
 );
-await page.getByRole("button", { name: "All Neurons", exact: true }).click();
+await page.getByRole("button", { name: "Networks", exact: true }).click();
 await page.waitForTimeout(1000);
 expect(await page.evaluate(() => window.dragScene.motion.frame)).toEqual(
   overview.frame,

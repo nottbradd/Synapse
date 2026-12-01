@@ -78,12 +78,12 @@ pub fn start(app: tauri::AppHandle) {
                                 result
                             };
                             if notification.is_err() {
-                                let _ = app.emit("study-error","Windows could not show a notification. Your reminders are available in the catch-up view.");
+                                let _ = app.emit("study-error", (&root, "Windows could not show a notification. Your reminders are available in the catch-up view."));
                             }
                         }
                         Err(error) => {
-                            if reported.insert(root) {
-                                let _ = app.emit("study-error", error.message);
+                            if reported.insert(root.clone()) {
+                                let _ = app.emit("study-error", (&root, error.message));
                             }
                         }
                     }

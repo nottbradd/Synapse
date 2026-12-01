@@ -58,7 +58,7 @@ await page
   .getByRole("button", { name: "Close review", exact: true })
   .first()
   .click();
-await page.getByRole("button", { name: "All Neurons", exact: true }).click();
+await page.getByRole("button", { name: "Networks", exact: true }).click();
 await page.setViewportSize({ width: 900, height: 600 });
 await page.getByRole("button", { name: "Fit graph", exact: true }).click();
 await page.waitForTimeout(1200);
@@ -106,7 +106,7 @@ await shot("settings-reminders");
 await page
   .getByRole("button", { name: "Close preferences", exact: true })
   .click();
-await page.getByRole("button", { name: "Create", exact: true }).click();
+await page.getByRole("button", { name: "Create study materials", exact: true }).click();
 for (const kind of ["Quiz", "Flashcards", "Reminder"]) {
   await page.getByRole("tab", { name: kind, exact: true }).click();
   await page.waitForTimeout(250);
@@ -153,7 +153,7 @@ await expect(page.locator(".sidebar")).toBeVisible();
 await page.getByRole("button", { name: "Fit graph", exact: true }).click();
 await page.waitForTimeout(1200);
 const overviewZoom = await page.locator(".graph-controls span").innerText();
-await page.getByRole("button", { name: "Create", exact: true }).click();
+await page.getByRole("button", { name: "Create study materials", exact: true }).click();
 await page.waitForTimeout(900);
 expect(await page.locator(".graph-controls span").innerText()).toBe(
   overviewZoom,

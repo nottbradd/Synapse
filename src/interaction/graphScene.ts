@@ -1,4 +1,6 @@
 import type { ForceGraphMethods } from "react-force-graph-2d";
+import { selectFirstLink, type LinkPoint } from "../startup/firstLink";
+import type { Point } from "./connections";
 import type { RefObject } from "react";
 import type { Snapshot } from "../types";
 import { overlaps, type LabelNode, type Rect } from "../graphLabels";
@@ -797,6 +799,62 @@ export class GraphScene {
     ctx.restore();
     if (this.measurements.ready) this.firstDraw = false;
   }
+  firstLink(origin: Point) {
+    const host = this.container,
+      topology = this.topology;
+    if (
+      !host ||
+      !this.api ||
+      !this.snapshot?.notes.length ||
+      // An undrawn dense subject may still owe an expensive first canvas frame.
+      (this.firstDraw && topology.data.nodes.length > 256) ||
+      this.motion.active ||
+      topology.reveal.active ||
+      (!topology.nested && this.engine)
+    )
+      return;
+    const frame = this.motion.frame,
+      bounds = usable(this.view, frame.drawer);
+    const offset = host.getBoundingClientRect();
+    const points = new Map<string, LinkPoint>();
+    const edges = topology.data.links
+      .slice(0, 256)
+      .map((e) => [idOf(e.source), idOf(e.target)] as const);
+    for (const id of new Set(edges.flat())) {
+      const n = topology.positions.get(id);
+      if (!n || (topology.nested && !topology.reveal.visible.has(id))) continue;
+      const p = project(n, frame, this.view),
+        radius = nodeScreenRadius(n, frame.zoom);
+      if (
+        p.x - radius < bounds.x ||
+        p.x + radius > bounds.x + bounds.width ||
+        p.y - radius < bounds.y ||
+        p.y + radius > bounds.y + bounds.height
+      )
+        continue;
+      points.set(id, {
+        id,
+        x: p.x + offset.x,
+        y: p.y + offset.y,
+        radius,
+        color: this.colors.get(n.subject_id) ?? graphInk.mark,
+      });
+    }
+    const revision = this.navigationRevision,
+      data = topology.data;
+    return selectFirstLink(
+      origin,
+      points,
+      edges,
+      (a, b) => connection(a, b, a.id, b.id),
+      () =>
+        host.isConnected &&
+        data === topology.data &&
+        revision === this.navigationRevision &&
+        !this.motion.active &&
+        !topology.reveal.active,
+    );
+  }
   presentation(): GraphPresentation | undefined {
     if (
       !this.container ||
@@ -1036,7 +1094,7 @@ export class GraphScene {
         : 1;
     ctx.globalAlpha = alpha * Math.max(0, this.topology.reveal.alpha(n.id));
     if (n.neighbors < 2 && n.role !== "subnetwork") {
-      ctx.fillStyle = color;
+      ctx.fillStyle = active ? graphInk.focus : color;
       ctx.beginPath();
       ctx.moveTo(x, y - r);
       ctx.lineTo(x + r, y);
@@ -1059,7 +1117,7 @@ export class GraphScene {
       ctx.lineWidth = (active ? 1.65 : n.neighbors >= 5 ? 1.0 : 0.8) / scale;
       junction(ctx, x, y, r, n.neighbors >= 5);
       ctx.stroke();
-      ctx.fillStyle = color;
+      ctx.fillStyle = active ? graphInk.focus : color;
       const core = r * (n.neighbors >= 5 ? 0.48 : 0.44);
       ctx.fillRect(x - core, y - core, core * 2, core * 2);
       if (n.neighbors >= 5) {

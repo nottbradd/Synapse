@@ -30,6 +30,7 @@ export interface FocusView {
   frame: Frame;
   positions: Record<string, NodePlacement>;
 }
+export const networkNodeId = (id: string) => `\u0000network:${id}`;
 export const subjectNodeId = (id: string) => `\u0000subject:${id}`;
 export const scopeKey = (scope: GraphScope) =>
   scope.kind === "topic" ? `topic:${scope.note}` : JSON.stringify(scope);

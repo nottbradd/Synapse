@@ -1,5 +1,5 @@
 export const MOTION = {
-  omega: 16.5,
+  omega: 21,
   positionEpsilon: 0.015,
   velocityEpsilon: 0.04,
   labelTau: 0.09,
@@ -26,8 +26,8 @@ export function stepSpring(
   seconds: number,
   omega = MOTION.omega,
 ): Spring {
-  const dt = Math.max(0, seconds),
-    error = s.value - s.target;
+  if (seconds <= 0) return s;
+  const dt = seconds, error = s.value - s.target;
   const c = s.velocity + omega * error,
     decay = Math.exp(-omega * dt);
   const value = s.target + (error + c * dt) * decay;

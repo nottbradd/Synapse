@@ -16,14 +16,14 @@ pub struct Location {
     pub neuron_id: Option<String>,
     pub subject_id: Option<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Neuron {
     pub id: String,
     pub name: String,
     pub path: String,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SubjectRecord {
     pub id: String,
@@ -38,7 +38,7 @@ pub struct SubjectRecord {
     #[serde(default)]
     pub external_links: BTreeMap<String, Vec<String>>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Organization {
     pub schema_version: u32,
@@ -153,6 +153,9 @@ pub fn directory(root: &Path, parent: &str, display: &str) -> Result<String> {
     ))
 }
 pub fn validate(root: &Path, org: &Organization) -> Result<()> {
+    validate_with_index(root, org, &HashSet::new())
+}
+fn validate_with_index(root: &Path, org: &Organization, checked: &HashSet<&str>) -> Result<()> {
     let invalid = || {
         Error::new("metadata", "Unsupported or invalid .synapse/organization.json; the original file has been preserved")
     };
@@ -199,7 +202,9 @@ pub fn validate(root: &Path, org: &Organization) -> Result<()> {
         return Err(invalid());
     }
     for path in org.legacy_notes.keys() {
-        vault::contained(root, path, true)?;
+        if !checked.contains(path.as_str()) {
+            vault::contained(root, path, true)?;
+        }
     }
     org.check_location(&org.location)?;
     Ok(())
@@ -208,6 +213,11 @@ pub fn hash_id(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 pub fn load(root: &Path) -> Result<(Organization, String)> {
+    let (org, revision) = read_metadata(root)?;
+    validate(root, &org)?;
+    Ok((org, revision))
+}
+fn read_metadata(root: &Path) -> Result<(Organization, String)> {
     let meta = area(root)?;
     let text = std::fs::read_to_string(vault::contained(&meta, "organization.json", false)?)?;
     let org: Organization = serde_json::from_str(&text).map_err(|e| {
@@ -216,11 +226,17 @@ pub fn load(root: &Path) -> Result<(Organization, String)> {
             format!("Cannot read organization.json; preserved original: {e}"),
         )
     })?;
-    validate(root, &org)?;
     Ok((org, notes::hash(&text)))
 }
 pub fn save(root: &Path, org: &Organization, revision: Option<&str>) -> Result<()> {
     validate(root, org)?;
+    write_metadata(root, org, revision)
+}
+pub(crate) fn write_metadata(
+    root: &Path,
+    org: &Organization,
+    revision: Option<&str>,
+) -> Result<()> {
     vault::atomic_write(
         &area(root)?,
         "organization.json",
@@ -229,15 +245,25 @@ pub fn save(root: &Path, org: &Organization, revision: Option<&str>) -> Result<(
         false,
     )
 }
+/// Only a complete match permits reuse of the previously validated organization.
+pub fn indexed_revision(root: &Path, indexed: &Organization) -> Result<Option<String>> {
+    let (current, revision) = read_metadata(root)?;
+    Ok((&current == indexed).then_some(revision))
+}
 pub fn ensure(root: &Path, notes: &[Note]) -> Result<Organization> {
     let meta = area(root)?;
+    // The current scan has already checked every readable Markdown path. Missing or
+    // unindexed metadata entries still go through full path validation.
+    let checked = notes.iter().map(|note| note.id.as_str()).collect();
     if meta.join("organization.json").exists() {
-        return load(root).map(|(o, _)| o);
+        let (org, _) = read_metadata(root)?;
+        validate_with_index(root, &org, &checked)?;
+        return Ok(org);
     }
     let neuron = Neuron {
         id: id(),
-        name: "My Neuron".into(),
-        path: directory(root, "", "My Neuron")?,
+        name: "My Network".into(),
+        path: directory(root, "", "My Network")?,
     };
     let fallback = id();
     let general = SubjectRecord {
@@ -295,7 +321,8 @@ pub fn ensure(root: &Path, notes: &[Note]) -> Result<Organization> {
         };
         org.legacy_notes.insert(note.id.clone(), subject_id);
     }
-    save(root, &org, None)?;
+    validate_with_index(root, &org, &checked)?;
+    write_metadata(root, &org, None)?;
     Ok(org)
 }
 impl Organization {
@@ -374,7 +401,7 @@ impl Organization {
         {
             return Err(Error::new(
                 "location",
-                "Choose an existing Neuron or subject",
+                "Choose an existing network or subject",
             ));
         }
         Ok(())
@@ -399,7 +426,7 @@ impl Organization {
             .iter()
             .any(|n| n.name.to_lowercase() == display.to_lowercase())
         {
-            return Err(Error::new("name", "A Neuron already has this name"));
+            return Err(Error::new("name", "A network already has this name"));
         }
         let path = directory(root, "", &display)?;
         std::fs::create_dir(vault::contained(root, &path, false)?)?;
@@ -426,14 +453,14 @@ impl Organization {
         if self.unique_name(nid, &display, None) != display {
             return Err(Error::new(
                 "name",
-                "A subject already has this name in this Neuron",
+                "A subject already has this name in this network",
             ));
         }
         let neuron = self
             .neurons
             .iter()
             .find(|n| n.id == nid)
-            .ok_or_else(|| Error::new("neuron", "Choose a Neuron"))?;
+            .ok_or_else(|| Error::new("neuron", "Choose a network"))?;
         let parent = vault::contained(root, &neuron.path, false)?;
         std::fs::create_dir_all(parent)?;
         let path = directory(root, &neuron.path, &display)?;
@@ -460,7 +487,7 @@ impl Organization {
                 .iter()
                 .any(|n| n.id != entity && n.name.to_lowercase() == display.to_lowercase())
             {
-                return Err(Error::new("name", "A Neuron already has this name"));
+                return Err(Error::new("name", "A network already has this name"));
             }
             self.neurons[index].name = display;
         } else {
@@ -468,7 +495,7 @@ impl Organization {
             if self.unique_name(&s.neuron_id, &display, Some(entity)) != display {
                 return Err(Error::new(
                     "name",
-                    "A subject already has this name in this Neuron",
+                    "A subject already has this name in this network",
                 ));
             }
             self.subjects
@@ -481,7 +508,7 @@ impl Organization {
     }
     pub fn assign(&mut self, sid: &str, nid: &str) -> Result<()> {
         if !self.neurons.iter().any(|n| n.id == nid) {
-            return Err(Error::new("neuron", "Choose a Neuron"));
+            return Err(Error::new("neuron", "Choose a network"));
         }
         let s = self.subject(sid)?;
         if self.unique_name(nid, &s.name, Some(sid)) != s.name {

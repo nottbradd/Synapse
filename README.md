@@ -6,7 +6,7 @@ A Windows workspace for Markdown notes, linked knowledge, flashcards, quizzes an
 
 ## Install
 
-Download the Windows x64 installer and `SHA256SUMS.txt` from [Releases](https://github.com/nottbradd/Synapse/releases). Run `Get-FileHash .\Synapse_1.0.0_x64-setup.exe -Algorithm SHA256` in PowerShell, compare the result with the installer's entry in the checksum file, then run the installer.
+Download the Windows x64 installer and `SHA256SUMS.txt` from [Releases](https://github.com/nottbradd/Synapse/releases). Run `Get-FileHash .\Synapse_1.1.2_x64-setup.exe -Algorithm SHA256` in PowerShell, compare the result with the installer's entry in the checksum file, then run the installer.
 
 **The installer is unsigned.** Windows may identify its publisher as unknown. Download only from this repository and compare the checksum before deciding whether to install. No administrator access is normally required for the per-user installation.
 
@@ -17,9 +17,9 @@ Open a folder of Markdown notes to start. Synapse does not populate your vault w
 ## Explore and study
 
 - **All Notes** opens a map of the entire vault. Select a note to read it and highlight its direct links. Back returns to the previous view and camera position.
-- **Overview → subject subnetwork → topic → linked concepts.** Subject junctions use actual membership; a topic expands its real WikiLinks, including links across subjects. Each view is one hop, so cyclic links never create nested copies. Expanding a graph never calls AI.
+- **Network → Subject → Note.** Networks shows named networks, each network shows its subjects, and every note appears as a point in its subject. Create at each level or open a note to explore its WikiLinks across subjects. Each view is one hop, so cyclic links never create nested copies. Expanding a graph never calls AI.
 - **Back** restores the previous scope, selected note, camera and layout. The overview control returns to the starting network. Closing a note keeps the current network. Graph exploration does not reassign notes or change the review scope selected in the sidebar.
-- Use search, hover, wheel zoom or **Browse** to reach notes in dense networks. Neurons contain subjects, and identically named subjects in different Neurons remain distinct.
+- Use search, hover, wheel zoom or **Browse** to reach notes in dense networks. Networks contain subjects, and identically named subjects in different networks remain distinct.
 - Edit Markdown with WikiLink completion, math and explicit saves. Unsaved-edit and disk-conflict guards protect navigation. Review flashcards, take saved quizzes and manage reminders offline.
 - **Preferences** provides persistent Sound, Volume, and Follow Windows / Full / Reduced animation settings. Original related chimes distinguish warm subnetworks, clear topics and lighter linked concepts. Reduced mode keeps navigation and relationships without spatial travel or moving currents. Typing and hover stay silent.
 
@@ -38,7 +38,7 @@ AI is optional and requires an explicit generation action:
 
 The source preview identifies the selected content before generation. Quiz/card requests send selected note bodies, titles, identifiers and your instructions; reminder requests use titles/references and scheduling context. Generated output remains an editable, unsaved draft until you explicitly save it. Check its accuracy. The gateway stores authentication and usage/accounting metadata; provider handling remains subject to OpenAI's policies. No automatic switch to personal billing occurs when hosted AI is unavailable.
 
-The current hosted pilot is limited to **5 people**, **10 generations/person/UTC day**, **3 submissions/person/minute**, and **one active generation/person**. Shared spending admission is bounded by **US$5/day, US$60/month and US$60 cumulative**. Service ends no later than **25 November 2026 at 11 am Australia/Sydney (00:00 UTC)**; there is no automatic funding renewal. Earlier quota, funding, credential or availability limits can stop generation. Saved local features continue working. [Owner service guide](backend/ai/README.md).
+Hosted AI requires an invitation and an active funding window. The original pilot's funding window ended on 25 November 2026 at 00:00 UTC. Local notes and study tools continue to work offline. [Owner service guide](backend/ai/README.md).
 
 Reminders need the installed app process and Windows notifications. **Keep reminders running when the window closes** leaves Synapse in the tray; **Quit** stops delivery until the next launch. Sign-in startup is optional. Missed reminders appear as catch-up entries. The app does not install an OS service that delivers after full exit.
 

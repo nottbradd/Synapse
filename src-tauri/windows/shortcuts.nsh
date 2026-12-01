@@ -10,7 +10,7 @@
       ${If} $1 P<> 0
         ${IPersistFile::Load} $1 '("${shortcut}", ${STGM_READWRITE})i.r2'
         ${If} $2 = 0
-          ${IShellLink::SetIconLocation} $0 '("$INSTDIR\synapse-frost.ico", 0)i.r2'
+          ${IShellLink::SetIconLocation} $0 '("$INSTDIR\synapse-switchback.ico", 0)i.r2'
           ${If} $2 = 0
             ${IPersistFile::Save} $1 '("${shortcut}", 1)i.r2'
             ${If} $2 = 0
@@ -31,6 +31,8 @@
   Push $1
   Push $2
   Push $3
+  ; Existing copied/pinned shortcuts can still point directly at the v1 frost icon.
+  CopyFiles /SILENT "$INSTDIR\synapse-switchback.ico" "$INSTDIR\synapse-frost.ico"
   !if "${STARTMENUFOLDER}" != ""
     !insertmacro SynapseUpdateShortcutIcon "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
   !else
@@ -41,4 +43,8 @@
   Pop $2
   Pop $1
   Pop $0
+!macroend
+
+!macro NSIS_HOOK_PREUNINSTALL
+  Delete "$INSTDIR\synapse-frost.ico"
 !macroend

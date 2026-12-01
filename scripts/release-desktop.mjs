@@ -152,7 +152,7 @@ try {
   const beforeStudy = await invoke("study_list", { vaultRoot: snapshot.root });
   const historyPath = path.join(root, ".synapse", "flashcards.json");
   const historyBefore = await readFile(historyPath, "utf8").catch(() => null);
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Create study materials", exact: true }).click();
   await page
     .getByRole("button", { name: "Start manually", exact: true })
     .click();
@@ -220,7 +220,7 @@ try {
     .click();
 
   await select("Conservation of momentum");
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Create study materials", exact: true }).click();
   await page.getByRole("tab", { name: "Reminder", exact: true }).click();
   await page
     .getByRole("button", { name: "Start a manual reminder", exact: true })

@@ -1,4 +1,5 @@
 import type { Curve, Point } from "../interaction/connections";
+import type { FirstLinkScene } from "./firstLink";
 import type { Rect } from "../graphLabels";
 export interface PresentationNode extends Point {
   id: string;
@@ -31,17 +32,27 @@ export interface NodeOutline extends Point {
   color: string;
   shape: "diamond" | "junction" | "port";
 }
-const sources = new Map<HTMLElement, () => GraphPresentation | undefined>();
+interface Source {
+  read: () => GraphPresentation | undefined;
+  opening: (origin: Point) => FirstLinkScene | undefined;
+}
+const sources = new Map<HTMLElement, Source>();
 export function registerPresentation(
   element: HTMLElement,
-  read: () => GraphPresentation | undefined,
+  read: Source["read"],
+  opening: Source["opening"],
 ) {
-  sources.set(element, read);
+  const source = { read, opening };
+  sources.set(element, source);
   return () => {
-    if (sources.get(element) === read) sources.delete(element);
+    if (sources.get(element) === source) sources.delete(element);
   };
 }
 export function graphPresentation(root: HTMLElement) {
-  for (const [element, read] of sources)
-    if (root.contains(element)) return read();
+  for (const [element, source] of sources)
+    if (root.contains(element)) return source.read();
+}
+export function firstLinkScene(root: HTMLElement, origin: Point) {
+  for (const [element, source] of sources)
+    if (root.contains(element)) return source.opening(origin);
 }

@@ -9,7 +9,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Card {
     pub id: String,
     pub content_id: String,
@@ -31,7 +31,7 @@ pub struct Review {
     pub reviews: u32,
     pub lapses: u32,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct History {
     pub schema_version: u32,
@@ -78,6 +78,9 @@ pub fn presentation(content: &str) -> Result<Presentation> {
     })
 }
 fn extract(body: &str) -> Vec<RecallBlock> {
+    if !body.contains("::") && !body.contains("Q:") {
+        return Vec::new();
+    }
     let safe = notes::prose(body, false);
     let clean = notes::prose(body, true);
     let lines: Vec<_> = safe.lines().collect();

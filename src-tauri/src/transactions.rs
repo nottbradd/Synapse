@@ -28,14 +28,14 @@ pub struct Journal {
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
-fn current(root: &Path, file: &str) -> Result<Option<String>> {
+pub(crate) fn current(root: &Path, file: &str) -> Result<Option<String>> {
     match std::fs::read_to_string(vault::contained(root, file, false)?) {
         Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
-fn acceptable(value: &Option<String>, before: Option<&str>, after: &str) -> bool {
+pub(crate) fn acceptable(value: &Option<String>, before: Option<&str>, after: &str) -> bool {
     value.as_deref() == before || value.as_deref() == Some(after)
 }
 pub fn begin(root: &Path, journal: &Journal) -> Result<()> {

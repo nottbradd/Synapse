@@ -169,13 +169,13 @@ await cdp.send("Emulation.clearDeviceMetricsOverride");
 await page.setViewportSize({ width: 1440, height: 900 });
 await page.reload();
 await expect(page.locator(".graph-heading")).toContainText(qa.dense.name);
-await page.getByRole("button", { name: "New Neuron", exact: true }).click();
+await page.getByRole("button", { name: "New network", exact: true }).click();
 await expect(page.getByRole("dialog")).toBeVisible();
 await page.keyboard.press("Escape");
 await expect(page.getByRole("dialog")).toHaveCount(0);
 expect(
   await page
-    .getByRole("button", { name: "New Neuron", exact: true })
+    .getByRole("button", { name: "New network", exact: true })
     .evaluate((e) => e === document.activeElement),
 ).toBe(true);
 await page.emulateMedia({ reducedMotion: "reduce" });

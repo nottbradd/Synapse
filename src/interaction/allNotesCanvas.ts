@@ -1,3 +1,4 @@
+import { selectFirstLink, type LinkPoint } from "../startup/firstLink";
 import type { AllNotesData } from "./allNotesData";
 import { graphInk, incident, linkOpacity } from "./graphPalette";
 import type { SettledNetwork } from "./allNotesLayout";
@@ -8,6 +9,7 @@ import {
   type Viewport,
 } from "./motion";
 import { TextMeasurements, watchFonts } from "./fonts";
+import { truncate } from "./labels";
 import type {
   GraphPresentation,
   PresentationNode,
@@ -592,9 +594,13 @@ export class AllNotesCanvas {
       const x = s[2 * id],
         y = s[2 * id + 1];
       if (x < 3 || y < 66 || x > right - 4 || y > this.height - 57) continue;
-      const name = data.notes[id].title,
-        emphasis = active === id;
+      const emphasis = active === id;
       ctx.font = emphasis ? bold : font;
+      const limit = Math.min(emphasis ? 260 : 190, right - 24);
+      if (limit < 32) continue;
+      const name = truncate(data.notes[id].title, limit, (text) =>
+        this.texts.width(ctx, ctx.font, text),
+      );
       const w = this.texts.width(ctx, ctx.font, name),
         h = 14,
         gap = this.roles[id] === 2 ? 10 : 6;
@@ -654,6 +660,49 @@ export class AllNotesCanvas {
         break;
       }
     }
+  }
+  firstLink(origin: Point) {
+    const data = this.data,
+      layout = this.layout;
+    if (!data || !layout || this.revision < 0 || this.motion.active) return;
+    const f = this.motion.frame,
+      bounds = this.host.getBoundingClientRect();
+    const points = new Map<string, LinkPoint>(),
+      edges: [string, string][] = [];
+    const sample = (i: number) => {
+      const id = data.notes[i].id;
+      if (!points.has(id)) {
+        const x = this.width / 2 + (layout.xy[i * 2] - f.x) * f.zoom;
+        const y = this.height / 2 + (layout.xy[i * 2 + 1] - f.y) * f.zoom;
+        if (
+          x >= 10 &&
+          x <= this.width - f.drawer - 10 &&
+          y >= 76 &&
+          y <= this.height - 62
+        )
+          points.set(id, {
+            id,
+            x: x + bounds.x,
+            y: y + bounds.y,
+            radius: this.roles[i] === 2 ? 5 : 2,
+            color: data.groups[data.subjects[i]].color,
+          });
+      }
+      return id;
+    };
+    for (let i = 0; i < Math.min(data.edges.length, 512); i += 2)
+      edges.push([sample(data.edges[i]), sample(data.edges[i + 1])]);
+    return selectFirstLink(
+      origin,
+      points,
+      edges,
+      (a, d) => ({ a, b: a, c: d, d }),
+      () =>
+        this.layout === layout &&
+        this.data === data &&
+        !this.disposed &&
+        !this.motion.active,
+    );
   }
   presentation(): GraphPresentation | undefined {
     const data = this.data,

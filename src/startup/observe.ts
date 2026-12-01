@@ -2,6 +2,7 @@ export function observeLayout(
   root: HTMLElement,
   elements: Element[],
   finish: (reason: string) => void,
+  watchFonts = true,
 ) {
   const cleanups: (() => void)[] = [],
     at = performance.now();
@@ -34,8 +35,10 @@ export function observeLayout(
   };
   on(window, "resize", "resize");
   if (window.visualViewport) on(window.visualViewport, "resize", "viewport");
-  on(document.fonts, "loading", "fonts");
-  on(document.fonts, "loadingdone", "fonts");
+  if (watchFonts) {
+    on(document.fonts, "loading", "fonts");
+    on(document.fonts, "loadingdone", "fonts");
+  }
   on(matchMedia(`(resolution: ${devicePixelRatio}dppx)`), "change", "dpr");
   const mutation = new MutationObserver(() => {
     if (!root.isConnected || elements.some((e) => !e.isConnected))

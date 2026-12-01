@@ -16,6 +16,19 @@ export const nativeWindowShown = () => startup.shown();
 export function useStartup(ready: boolean, reduced: boolean, blocked: boolean) {
   const root = useRef<HTMLElement>(null),
     { startupAnimation, returnAnimation } = usePreferences();
+  useLayoutEffect(() => {
+    if (!ready) return;
+    if (!performance.getEntriesByName("synapse.workspace:usable").length)
+      performance.mark("synapse.workspace:usable");
+    const frame = requestAnimationFrame(() => {
+      if (
+        !performance.getEntriesByName("synapse.workspace:interactive-frame")
+          .length
+      )
+        performance.mark("synapse.workspace:interactive-frame");
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [ready]);
   useLayoutEffect(() => startup.attach(root.current!), []);
   useLayoutEffect(() => foregroundReturn.attach(root.current!), []);
   useLayoutEffect(

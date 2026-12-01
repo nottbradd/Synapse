@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Maximize, Minus, Plus } from "lucide-react";
+import { ArrowLeft, Maximize, Minus, Plus, RotateCcw } from "lucide-react";
+import type { SubjectRecord } from "../types";
 import type { GraphProps } from "./Graph";
 import { allNotesData } from "../interaction/allNotesData";
 import { AllNotesCanvas } from "../interaction/allNotesCanvas";
@@ -21,12 +22,21 @@ export default function AllNotesGraph({
   onOpen,
   onNewNote,
   cache,
-}: GraphProps & { cache: Map<string, SettledNetwork> }) {
+  subject,
+  onLocation,
+}: GraphProps & {
+  cache: Map<string, SettledNetwork>;
+  subject?: SubjectRecord;
+}) {
+  const subjectId = subject?.id;
   const host = useRef<HTMLDivElement>(null),
     canvas = useRef<HTMLCanvasElement>(null),
     zoom = useRef<HTMLSpanElement>(null),
     scene = useRef<AllNotesCanvas | null>(null);
-  const data = useMemo(() => allNotesData(snapshot), [snapshot]),
+  const data = useMemo(
+      () => allNotesData(snapshot, subject?.id),
+      [snapshot, subject?.id],
+    ),
     reduced = useReducedMotion();
   const latest = useRef({ data, onOpen, selected });
   latest.current = { data, onOpen, selected };
@@ -55,7 +65,7 @@ export default function AllNotesGraph({
       );
       worker.onmessage = (e: MessageEvent<SettledNetwork>) => {
         if (!live) return;
-        cache.clear();
+        if (cache.size >= 4) cache.delete(cache.keys().next().value!);
         cache.set(key, e.data);
         setResult({ key, layout: e.data });
         worker?.terminate();
@@ -82,14 +92,18 @@ export default function AllNotesGraph({
     scene.current = map;
     const capture = () => ({
       ...exploration.presentation,
-      scope: { kind: "all-notes" as const },
+      scope: subjectId
+        ? { kind: "subnetwork" as const, subject: subjectId }
+        : { kind: "all-notes" as const },
       selected: latest.current.selected,
       frame: map.motion.frame,
       positions: {},
     });
     const releaseCapture = exploration.registerCapture(capture);
-    const unregister = registerPresentation(host.current!, () =>
-      map.presentation(),
+    const unregister = registerPresentation(
+      host.current!,
+      () => map.presentation(),
+      (origin) => map.firstLink(origin),
     );
     return () => {
       unregister();
@@ -97,7 +111,7 @@ export default function AllNotesGraph({
       scene.current = null;
       releaseCapture();
     };
-  }, [drawer, exploration]);
+  }, [drawer, exploration, subjectId]);
   useLayoutEffect(() => {
     scene.current?.setData(data, layout);
   }, [data, layout]);
@@ -132,22 +146,31 @@ export default function AllNotesGraph({
         ref={canvas}
         className="all-notes-canvas"
         data-swarm="graph"
-        aria-label="All Notes network. Drag to pan, scroll to zoom, or use Jump to note."
+        aria-label={`${subject?.name ?? "All Notes"} network. Drag to pan, scroll to zoom, or use Jump to note.`}
         role="img"
       />
       <header className="graph-heading map-heading">
-        {exploration.history.length > 0 && (
+        {(exploration.history.length > 0 || subject) && (
           <button
             className="graph-back"
             aria-label="Back to previous network"
-            onClick={() => onNavigate("back")}
+            onClick={() =>
+              exploration.history.length
+                ? onNavigate("back")
+                : onLocation({
+                    neuron_id: subject!.neuron_id,
+                    subject_id: null,
+                  })
+            }
           >
             <ArrowLeft size={15} />
             Back
           </button>
         )}
         <div>
-          <h1 data-swarm="text">All Notes</h1>
+          <h1 title={subject?.name ?? "All Notes"} data-swarm="text">
+            {subject?.name ?? "All Notes"}
+          </h1>
           <span data-swarm="text">
             {data.notes.length.toLocaleString()}{" "}
             {data.notes.length === 1 ? "note" : "notes"} ·{" "}
@@ -155,6 +178,12 @@ export default function AllNotesGraph({
             {data.edges.length === 2 ? "link" : "links"}
           </span>
         </div>
+        {subject && (
+          <button className="scope-create" onClick={onNewNote}>
+            <Plus size={15} />
+            New note
+          </button>
+        )}
       </header>
       {!data.notes.length ? (
         <div className="map-status">
@@ -181,7 +210,7 @@ export default function AllNotesGraph({
           </div>
         )
       )}
-      {data.groups.length > 0 && (
+      {!subject && data.groups.length > 0 && (
         <ul className="map-legend" aria-label="Subject colours">
           {data.groups.slice(0, 8).map((g) => (
             <li key={g.id}>
@@ -195,7 +224,7 @@ export default function AllNotesGraph({
       <div
         className="graph-controls map-controls glass"
         role="group"
-        aria-label="All Notes navigation"
+        aria-label={`${subject?.name ?? "All Notes"} navigation`}
       >
         <NotePicker data={data} onPick={(id) => scene.current?.choose(id)} />
         <button
@@ -214,12 +243,21 @@ export default function AllNotesGraph({
           <Plus size={15} />
         </button>
         <button
-          aria-label="Fit network"
+          aria-label={subject ? "Fit graph" : "Fit network"}
           title="Fit network"
           onClick={() => onNavigate("fit-network")}
         >
           <Maximize size={15} />
         </button>
+        {subject && (
+          <button
+            title="Return to overview"
+            aria-label="Return to overview"
+            onClick={() => onNavigate("overview")}
+          >
+            <RotateCcw size={15} />
+          </button>
+        )}
       </div>
     </div>
   );
