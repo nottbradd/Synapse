@@ -641,6 +641,9 @@ pre {
   z-index: 3;
   container-type: inline-size;
 }
+.editor-shell[aria-hidden="true"][data-fully-closed] {
+  visibility: hidden;
+}
 .editor-panel {
   height: 100%;
   display: flex;

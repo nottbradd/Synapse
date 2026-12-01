@@ -418,8 +418,7 @@ export class AllNotesCanvas {
       const part = clamp(f.drawer / (this.panelWidth + 32), 0, 1);
       drawer.style.transform =
         "translateX(" + (this.panelWidth + 24) * (1 - part) + "px)";
-      drawer.style.visibility =
-        !this.panelOpen && part === 0 ? "hidden" : "visible";
+      drawer.toggleAttribute("data-fully-closed", part === 0);
     }
     const data = this.data,
       layout = this.layout;

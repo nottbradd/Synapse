@@ -139,6 +139,7 @@ try {
     await record(
       "Review initial focus, physical and empty-code Space, all four rating shortcuts, Escape and opener focus",
     );
+    await expect(p.locator(".editor-shell")).toBeHidden();
     await p.locator(".sidebar .subject-row .row-name").first().click();
     await p.locator(".scope-create").click();
     await p

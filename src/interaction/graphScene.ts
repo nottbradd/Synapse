@@ -489,10 +489,7 @@ export class GraphScene {
         Math.min(1, f.drawer / (this.editorWidth + 32)),
       );
       drawer.style.transform = `translateX(${(this.editorWidth + 24) * (1 - fraction)}px)`;
-      drawer.style.visibility =
-        fraction === 0 && !this.selected && !this.auxiliaryOpen
-          ? "hidden"
-          : "visible";
+      drawer.toggleAttribute("data-fully-closed", fraction === 0);
     }
     if (this.heading) {
       this.heading.style.right = `${f.drawer + 28}px`;

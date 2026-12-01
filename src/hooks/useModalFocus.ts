@@ -67,7 +67,10 @@ export function useModalFocus(active: string) {
     document.addEventListener("keydown", trap, true);
     return () => {
       document.removeEventListener("keydown", trap, true);
-      previous?.focus();
+      const target = document.activeElement;
+      if (!target || target === document.body || modal.contains(target)) {
+        previous?.focus();
+      }
     };
   }, [active]);
 }
