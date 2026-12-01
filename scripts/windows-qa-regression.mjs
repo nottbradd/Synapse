@@ -101,6 +101,8 @@ try {
     assert.equal(await fs.readFile(conflictedFile, "utf8"), competing);
     await b("Keep my edits").click();
     await b("Save").click();
+    // Save also disables while a write is pending. Wait for the disk receipt.
+    await expect(p.locator(".editor-status")).toContainText("All changes saved");
     await expect(b("Save")).toBeDisabled();
     assert.equal(
       await fs.readFile(conflictedFile, "utf8"),
@@ -146,6 +148,7 @@ try {
     await expect(ed).toBeFocused();
     await p.keyboard.insertText("typed without refocusing");
     await b("Save").click();
+    await expect(p.locator(".editor-status")).toContainText("All changes saved");
     await expect(b("Save")).toBeDisabled();
     await record(
       "New note opens in edit mode; immediate typing saves through the visible controls",
