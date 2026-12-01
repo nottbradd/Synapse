@@ -62,14 +62,10 @@ export async function startDesktop(
     stdio: ["ignore", "ignore", "pipe"],
     env: {
       ...process.env,
-      ...(process.env.GITHUB_ACTIONS === "true"
-        ? {}
-        : {
-            USERPROFILE: profile,
-            LOCALAPPDATA: local,
-            TEMP: path.join(local, "Temp"),
-            TMP: path.join(local, "Temp"),
-          }),
+      USERPROFILE: profile,
+      LOCALAPPDATA: local,
+      TEMP: path.join(local, "Temp"),
+      TMP: path.join(local, "Temp"),
       APPDATA: roaming,
       WEBVIEW2_USER_DATA_FOLDER: path.join(local, "WebView2"),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: browserArguments,
